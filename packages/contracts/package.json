@@ -1,0 +1,8 @@
+{
+  "name": "@agendarunacita/contracts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  }
+}

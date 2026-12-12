@@ -1,0 +1,1097 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { businessPaths, formatPlace } from "@agendarunacita/contracts";
+import { BusinessCard, visitorCity } from "./BusinessCard.jsx";
+import { useLocale } from "../../app/locale.jsx";
+import { SiteHeader } from "../../components/SiteHeader.jsx";
+import home from "../../app/Home.module.css";
+import { api } from "../../lib/api.js";
+import { formatInterval } from "../../lib/when.js";
+import styles from "./business.module.css";
+
+const maxImageBytes = 2 * 1024 * 1024;
+const imageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function previewAccent(value, fallback) {
+  return /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
+}
+
+function hasUnsavedChanges(form, organization, imagesChanged) {
+  const savedPhone = organization.whatsapp ? organization.whatsapp.slice(2) : "";
+  return (
+    imagesChanged ||
+    form.name !== organization.name ||
+    form.summary !== organization.summary ||
+    form.accentColor.toLowerCase() !== organization.accentColor.toLowerCase() ||
+    form.whatsapp !== savedPhone ||
+    form.emailConfirmation !== organization.automations.emailConfirmation ||
+    form.emailReminder !== organization.automations.emailReminder ||
+    Number(form.reminderHoursBefore) !== organization.automations.reminderHoursBefore
+  );
+}
+
+function savedForm(organization) {
+  return {
+    name: organization.name,
+    summary: organization.summary,
+    accentColor: organization.accentColor,
+    whatsapp: organization.whatsapp ? organization.whatsapp.slice(2) : "",
+    emailConfirmation: organization.automations.emailConfirmation,
+    emailReminder: organization.automations.emailReminder,
+    reminderHoursBefore: organization.automations.reminderHoursBefore,
+  };
+}
+
+function clinicSignature(drafts) {
+  return JSON.stringify(
+    drafts.map((draft) => ({
+      id: draft.id,
+      name: draft.name ?? "",
+      postalCode: draft.postalCode ?? "",
+      neighborhood: draft.neighborhood ?? "",
+      calendarId: draft.calendarId ?? "",
+    })),
+  );
+}
+
+function draftsFromOrganization(organization, calendars = []) {
+  return (organization?.clinics ?? []).map((clinic) => ({
+    id: clinic.id,
+    name: clinic.name === clinic.neighborhood ? "" : clinic.name,
+    postalCode: clinic.postalCode ?? "",
+    neighborhood: clinic.neighborhood ?? "",
+    calendarId: calendars.find((item) => item.clinicId === clinic.id)?.id ?? "",
+    placeState: clinic.state ?? "",
+    placeMunicipality: clinic.municipality ?? "",
+    placeCity: clinic.city ?? "",
+    calendarTouched: false,
+  }));
+}
+
+function effectiveDrafts(drafts, calendars) {
+  return drafts.map((draft) => {
+    if (draft.calendarId || draft.calendarTouched) return draft;
+    const match = calendars.find((item) => item.clinicId === draft.id);
+    return match ? { ...draft, calendarId: match.id } : draft;
+  });
+}
+
+function previewClinics(drafts) {
+  return drafts
+    .filter((draft) => draft.neighborhood && draft.placeState)
+    .map((draft) => ({
+      id: draft.id,
+      name: draft.name || draft.neighborhood,
+      place: formatPlace({
+        neighborhood: draft.neighborhood,
+        city: draft.placeCity,
+        municipality: draft.placeMunicipality,
+        state: draft.placeState,
+      }),
+    }));
+}
+
+function ClinicEditor({ draft, calendars, takenIds, copy, onChange, onRemove, showCalendar }) {
+  const [choices, setChoices] = useState([]);
+  const [status, setStatus] = useState("");
+
+  useEffect(() => {
+    if (!/^\d{5}$/.test(draft.postalCode)) {
+      setChoices([]);
+      setStatus("");
+      return undefined;
+    }
+    let cancelled = false;
+    setStatus("loading");
+    api(`/api/v1/postal-codes/${draft.postalCode}`)
+      .then((data) => {
+        if (cancelled) return;
+        setChoices(data.neighborhoods);
+        setStatus("");
+        const neighborhood = data.neighborhoods.includes(draft.neighborhood)
+          ? draft.neighborhood
+          : data.neighborhoods.length === 1
+            ? data.neighborhoods[0]
+            : "";
+        onChange({
+          neighborhood,
+          placeState: data.state,
+          placeMunicipality: data.municipality,
+          placeCity: data.city,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setChoices([]);
+          setStatus("invalid");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.postalCode]);
+
+  const options = calendars.filter(
+    (calendar) => calendar.accessRole === "owner" && (!takenIds.has(calendar.id) || calendar.id === draft.calendarId),
+  );
+
+  const readyPlace =
+    draft.neighborhood && draft.placeState
+      ? formatPlace({
+          neighborhood: draft.neighborhood,
+          city: draft.placeCity,
+          municipality: draft.placeMunicipality,
+          state: draft.placeState,
+        })
+      : "";
+
+  return (
+    <div className={styles.clinicCard}>
+      <div className={styles.clinicHead}>
+        <p className={styles.placeReady}>{draft.name || draft.neighborhood || copy.clinicNew}</p>
+        <button className={home.language} type="button" onClick={onRemove}>
+          {copy.removeClinic}
+        </button>
+      </div>
+      <label className={home.label} htmlFor={`clinic-postal-${draft.id}`}>
+        {copy.postalCode}
+      </label>
+      <input
+        id={`clinic-postal-${draft.id}`}
+        className={home.input}
+        inputMode="numeric"
+        autoComplete="postal-code"
+        maxLength={5}
+        value={draft.postalCode}
+        onChange={(event) =>
+          onChange({
+            postalCode: event.target.value.replace(/\D/g, "").slice(0, 5),
+            neighborhood: "",
+            placeState: "",
+            placeMunicipality: "",
+            placeCity: "",
+          })
+        }
+      />
+      {status === "loading" ? <p className={styles.help}>{copy.postalLooking}</p> : null}
+      {status === "invalid" ? (
+        <p className={styles.notice} role="alert">
+          {copy.postalInvalid}
+        </p>
+      ) : null}
+      {choices.length > 0 ? (
+        <>
+          <label className={home.label} htmlFor={`clinic-neighborhood-${draft.id}`}>
+            {copy.postalNeighborhood}
+          </label>
+          <select
+            id={`clinic-neighborhood-${draft.id}`}
+            className={home.input}
+            value={draft.neighborhood}
+            onChange={(event) => onChange({ neighborhood: event.target.value })}
+          >
+            <option value="">{copy.postalChoose}</option>
+            {choices.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </>
+      ) : null}
+      {readyPlace ? <p className={styles.placeReady}>{readyPlace}</p> : null}
+      <label className={home.label} htmlFor={`clinic-name-${draft.id}`}>
+        {copy.clinicName}
+      </label>
+      <input
+        id={`clinic-name-${draft.id}`}
+        className={home.input}
+        value={draft.name}
+        placeholder={draft.neighborhood}
+        onChange={(event) => onChange({ name: event.target.value })}
+      />
+      <p className={styles.help}>{copy.clinicNameHint}</p>
+      {showCalendar && options.length > 0 ? (
+        <>
+          <label className={home.label} htmlFor={`clinic-calendar-${draft.id}`}>
+            {copy.clinicCalendar}
+          </label>
+          <select
+            id={`clinic-calendar-${draft.id}`}
+            className={home.input}
+            value={draft.calendarId}
+            onChange={(event) => onChange({ calendarId: event.target.value, calendarTouched: true })}
+          >
+            <option value="">{copy.clinicCalendarNone}</option>
+            {options.map((calendar) => (
+              <option key={calendar.id} value={calendar.id}>
+                {calendar.name}
+              </option>
+            ))}
+          </select>
+        </>
+      ) : showCalendar ? (
+        <p className={styles.help}>{copy.clinicCalendarLater}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function PagePreview({ form, city, clinics, copy, fallbackColor, images, onRemove, slug, onBooked, refreshKey }) {
+  const accent = previewAccent(form.accentColor, fallbackColor);
+  const digits = form.whatsapp.replace(/\D/g, "");
+  const whatsapp = digits.length >= 10 ? `52${digits.slice(-10)}` : "";
+
+  return (
+    <section className={styles.preview} aria-label={copy.preview}>
+      <h2 className={styles.sectionTitle}>{copy.preview}</h2>
+      <p className={styles.help}>{copy.previewHelp}</p>
+      <BusinessCard
+        name={form.name}
+        city={city}
+        summary={form.summary}
+        accentColor={accent}
+        images={images}
+        whatsapp={whatsapp}
+        copy={copy}
+        slug={slug}
+        heading="h2"
+        clinics={clinics}
+        onRemoveImage={onRemove}
+        onBooked={onBooked}
+        refreshKey={refreshKey}
+      />
+    </section>
+  );
+}
+
+const emptyForm = {
+  name: "",
+  summary: "",
+  accentColor: "#0c5c45",
+  whatsapp: "",
+  emailConfirmation: false,
+  emailReminder: false,
+  reminderHoursBefore: 24,
+};
+
+export function AdminPage() {
+  const { slug } = useParams();
+  const [searchParams] = useSearchParams();
+  const { copy, locale } = useLocale();
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
+  const [organization, setOrganization] = useState(null);
+  const [missing, setMissing] = useState(false);
+  const [form, setForm] = useState(emptyForm);
+  const [createName, setCreateName] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [calendarUrl, setCalendarUrl] = useState("");
+  const [calendarNotice, setCalendarNotice] = useState("");
+  const [calendarError, setCalendarError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [readingCalendar, setReadingCalendar] = useState(false);
+  const [bookings, setBookings] = useState([]);
+  const [bookingsReady, setBookingsReady] = useState(false);
+  const [removedIds, setRemovedIds] = useState([]);
+  const [pendingImages, setPendingImages] = useState([]);
+  const [imageError, setImageError] = useState("");
+  const [googleChoices, setGoogleChoices] = useState([]);
+  const [googlePick, setGooglePick] = useState([]);
+  const [googleError, setGoogleError] = useState("");
+  const [savingGoogle, setSavingGoogle] = useState(false);
+  const [scheduleVersion, setScheduleVersion] = useState(0);
+  const [clinicDrafts, setClinicDrafts] = useState([]);
+  const pendingRef = useRef([]);
+  pendingRef.current = pendingImages;
+
+  useEffect(
+    () => () => {
+      for (const image of pendingRef.current) URL.revokeObjectURL(image.url);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setOrganization(null);
+    setMissing(false);
+    setError("");
+    setRemovedIds([]);
+    setPendingImages((current) => {
+      for (const image of current) URL.revokeObjectURL(image.url);
+      return [];
+    });
+    api(`/api/v1/organizations/${slug}/editor`)
+      .then((data) => {
+        if (cancelled) return;
+        setOrganization(data);
+        setBookingsReady(false);
+        api(`/api/v1/organizations/${slug}/bookings`)
+          .then((payload) => {
+            if (!cancelled) {
+              setBookings(payload.bookings);
+              setBookingsReady(true);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setBookings([]);
+              setBookingsReady(true);
+            }
+          });
+        setForm(savedForm(data));
+        setClinicDrafts(draftsFromOrganization(data));
+      })
+      .catch((caught) => {
+        if (!cancelled && caught.code === "not_found") setMissing(true);
+        else if (!cancelled) setError(copyRef.current.loadFailed);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slug]);
+
+  useEffect(() => {
+    if (searchParams.get("google") === "denied") setGoogleError(copy.googleDenied);
+    if (searchParams.get("google") === "partial") setGoogleError(copy.googlePartial);
+  }, [searchParams, copy.googleDenied, copy.googlePartial]);
+
+  useEffect(() => {
+    if (organization?.googleCalendar?.status !== "connected") return undefined;
+    let cancelled = false;
+    api(`/api/v1/organizations/${slug}/google/calendars`)
+      .then((data) => {
+        if (cancelled) return;
+        setGoogleChoices(data.calendars);
+        setGooglePick(data.calendars.filter((calendar) => calendar.selected).map((calendar) => calendar.id));
+        setClinicDrafts((current) =>
+          current.map((draft) => {
+            if (draft.calendarTouched || draft.calendarId) return draft;
+            const match = data.calendars.find((item) => item.clinicId === draft.id);
+            return match ? { ...draft, calendarId: match.id } : draft;
+          }),
+        );
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setGoogleError(
+            caught.code === "google_calendar_forbidden" ? copy.googleReadOnly : copy.googleNotConnected,
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [organization?.googleCalendar?.status, slug, copy.googleNotConnected, copy.googleReadOnly]);
+
+  useEffect(() => {
+    document.title = organization
+      ? `${organization.name} · ${copy.adminTitle}`
+      : copy.adminTitle;
+  }, [organization, copy.adminTitle]);
+
+  function update(event) {
+    const { name, type, checked, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: type === "checkbox" ? checked : value,
+    }));
+    setSaveNotice("");
+    setSaveError("");
+    setImageError("");
+  }
+
+  async function onCreate(event) {
+    event.preventDefault();
+    setError("");
+    try {
+      const created = await api("/api/v1/organizations", {
+        method: "POST",
+        body: JSON.stringify({ name: createName, slug }),
+      });
+      window.location.assign(businessPaths(created.slug).adminPath);
+    } catch (caught) {
+      setError(caught.code === "slug_taken" ? copy.addressTaken : copy.invalidBusinessName);
+    }
+  }
+
+  const draftImages = organization
+    ? [
+        ...organization.images.filter((image) => !removedIds.includes(image.id)),
+        ...pendingImages,
+      ]
+    : [];
+  const imagesChanged = removedIds.length > 0 || pendingImages.length > 0;
+
+  function stageImage(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setSaveNotice("");
+    setImageError("");
+    if (file.size > maxImageBytes) {
+      setImageError(copy.imageTooLarge);
+      return;
+    }
+    if (file.type && !imageTypes.has(file.type)) {
+      setImageError(copy.invalidImage);
+      return;
+    }
+    if (draftImages.length >= 6) {
+      setImageError(copy.tooManyImages);
+      return;
+    }
+    setPendingImages((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        url: URL.createObjectURL(file),
+        alt: form.name || slug,
+        file,
+      },
+    ]);
+  }
+
+  function discardImage(image) {
+    setSaveNotice("");
+    setImageError("");
+    if (image.file) {
+      URL.revokeObjectURL(image.url);
+      setPendingImages((current) => current.filter((item) => item.id !== image.id));
+      return;
+    }
+    setRemovedIds((current) => (current.includes(image.id) ? current : [...current, image.id]));
+  }
+
+  function keepImage(imageId) {
+    setSaveNotice("");
+    setRemovedIds((current) => current.filter((id) => id !== imageId));
+  }
+
+  async function onSave(event) {
+    event.preventDefault();
+    setError("");
+    setSaveNotice("");
+    setSaveError("");
+    setImageError("");
+    if (clinicDrafts.some((draft) => draft.postalCode !== "" && !/^\d{5}$/.test(draft.postalCode))) {
+      setSaveError(copy.postalInvalid);
+      return;
+    }
+    if (clinicDrafts.some((draft) => /^\d{5}$/.test(draft.postalCode) && !draft.neighborhood)) {
+      setSaveError(copy.postalChoose);
+      return;
+    }
+    setSaving(true);
+    const started = Date.now();
+    const removedLeft = [...removedIds];
+    const pendingLeft = [...pendingImages];
+    let latest = null;
+    try {
+      while (removedLeft.length > 0) {
+        latest = await api(`/api/v1/organizations/${slug}/images/${removedLeft[0]}`, {
+          method: "DELETE",
+        });
+        removedLeft.shift();
+      }
+      while (pendingLeft.length > 0) {
+        const image = pendingLeft[0];
+        const body = new FormData();
+        body.append("image", image.file);
+        body.append("alt", form.name || slug);
+        latest = await api(`/api/v1/organizations/${slug}/images`, { method: "POST", body });
+        URL.revokeObjectURL(image.url);
+        pendingLeft.shift();
+      }
+      const readyClinics = effectiveDrafts(clinicDrafts, googleChoices);
+      const clinicsChanged =
+        clinicSignature(readyClinics) !==
+        clinicSignature(draftsFromOrganization(organization, googleChoices));
+      if (clinicsChanged) {
+        latest = await api(`/api/v1/organizations/${slug}/clinics`, {
+          method: "PUT",
+          body: JSON.stringify({
+            clinics: readyClinics.map((draft) => ({
+              id: draft.id,
+              name: draft.name,
+              postalCode: draft.postalCode,
+              neighborhood: draft.neighborhood,
+              calendarId: draft.calendarId || null,
+            })),
+          }),
+        });
+      }
+      const saved = await api(`/api/v1/organizations/${slug}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: form.name,
+          summary: form.summary,
+          accentColor: form.accentColor,
+          whatsapp: form.whatsapp,
+          emailConfirmation: form.emailConfirmation,
+          emailReminder: form.emailReminder,
+          reminderHoursBefore: Number(form.reminderHoursBefore),
+        }),
+      });
+      const pause = 500 - (Date.now() - started);
+      if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+      setOrganization(saved);
+      setForm(savedForm(saved));
+      setClinicDrafts(
+        draftsFromOrganization(saved, googleChoices).map((draft, index) => ({
+          ...draft,
+          calendarId: draft.calendarId || readyClinics[index]?.calendarId || "",
+          calendarTouched: true,
+        })),
+      );
+      setRemovedIds([]);
+      setPendingImages([]);
+      setSaveNotice(copy.saved);
+    } catch (caught) {
+      if (latest) setOrganization(latest);
+      setRemovedIds(removedLeft);
+      setPendingImages(pendingLeft);
+      const codes = {
+        invalid_whatsapp: copy.invalidWhatsapp,
+        invalid_image: copy.invalidImage,
+        file_too_large: copy.imageTooLarge,
+        too_many_images: copy.tooManyImages,
+        unknown_postal_code: copy.postalInvalid,
+        unknown_neighborhood: copy.postalChoose,
+        unknown_clinic: copy.chooseClinic,
+        duplicate_clinic: copy.duplicateClinic,
+        calendar_already_used: copy.calendarAlreadyUsed,
+        too_many_clinics: copy.tooManyClinics,
+        invalid_calendar: copy.clinicCalendarNone,
+        google_not_connected: copy.googleNotConnected,
+      };
+      setSaveError(codes[caught.code] || copy.saveFailed);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function onCalendarLink(event) {
+    event.preventDefault();
+    setCalendarError("");
+    setCalendarNotice("");
+    setReadingCalendar(true);
+    try {
+      const saved = await api(`/api/v1/organizations/${slug}/calendar-feed`, {
+        method: "POST",
+        body: JSON.stringify({ url: calendarUrl }),
+      });
+      setOrganization(saved);
+      setCalendarUrl("");
+      const newest = [...(saved.calendarFeeds ?? [])].sort((left, right) =>
+        String(right.checkedAt).localeCompare(String(left.checkedAt)),
+      )[0];
+      setCalendarNotice(newest?.events?.length > 0 ? copy.calendarReadDone : copy.calendarEmpty);
+    } catch (caught) {
+      const codes = {
+        invalid_calendar_link: copy.invalidCalendarLink,
+        calendar_unreachable: copy.calendarUnreachable,
+        calendar_private_address: copy.calendarPrivate,
+        calendar_not_public: copy.calendarNotPublic,
+        too_many_calendars: copy.tooManyCalendars,
+      };
+      setCalendarError(codes[caught.code] || copy.saveFailed);
+    } finally {
+      setReadingCalendar(false);
+    }
+  }
+
+  async function onCalendarRemove(feedId) {
+    setCalendarError("");
+    setCalendarNotice("");
+    setOrganization(
+      await api(`/api/v1/organizations/${slug}/calendar-feed/${feedId}`, { method: "DELETE" }),
+    );
+  }
+
+  const paths = businessPaths(slug);
+
+  return (
+    <div className={`${styles.shell} ${styles.shellWide}`}>
+      <SiteHeader />
+      <p className={styles.notice}>{copy.localAdminNotice}</p>
+      {error ? (
+        <p className={styles.notice} role="alert">
+          {error}
+        </p>
+      ) : null}
+      {message ? (
+        <p className={styles.status} role="status">
+          {message}
+        </p>
+      ) : null}
+
+      {missing ? (
+        <form className={styles.section} onSubmit={onCreate}>
+          <h1 className={styles.sectionTitle}>{copy.adminTitle}</h1>
+          <p className={styles.help}>{copy.createAtAddress}</p>
+          <label className={home.label} htmlFor="create-name">
+            {copy.businessName}
+          </label>
+          <input
+            id="create-name"
+            className={home.input}
+            value={createName}
+            onChange={(event) => setCreateName(event.target.value)}
+            required
+            minLength={2}
+            maxLength={99}
+          />
+          <button className={home.submit} type="submit">
+            {copy.openAdmin}
+          </button>
+        </form>
+      ) : null}
+
+      {organization ? (
+        <section className={styles.section}>
+        <div className={styles.work}>
+        <form id="business-editor" className={styles.editor} onSubmit={onSave}>
+          <h1 className={styles.sectionTitle}>{copy.adminTitle}</h1>
+          <p className={styles.help}>
+            <Link to={paths.publicPath}>{paths.publicPath}</Link>
+            {" · "}
+            {paths.adminPath}
+          </p>
+          <label className={home.label} htmlFor="name">
+            {copy.businessName}
+          </label>
+          <input
+            id="name"
+            className={home.input}
+            name="name"
+            value={form.name}
+            onChange={update}
+            required
+            minLength={2}
+            maxLength={99}
+          />
+          <label className={home.label} htmlFor="summary">
+            {copy.summary}
+          </label>
+          <textarea
+            id="summary"
+            className={home.input}
+            name="summary"
+            value={form.summary}
+            onChange={update}
+            maxLength={150}
+            rows={3}
+          />
+          <h2 className={styles.sectionTitle}>{copy.whereLabel}</h2>
+          {clinicDrafts.length < 4 ? (
+            <button
+              className={`${home.submit} ${styles.addClinic}`}
+              type="button"
+              onClick={() =>
+                setClinicDrafts((current) => [
+                  ...current,
+                  {
+                    id: crypto.randomUUID(),
+                    name: "",
+                    postalCode: "",
+                    neighborhood: "",
+                    calendarId: "",
+                    placeState: "",
+                    placeMunicipality: "",
+                    placeCity: "",
+                    calendarTouched: true,
+                  },
+                ])
+              }
+            >
+              {copy.addClinic}
+            </button>
+          ) : (
+            <p className={styles.help}>{copy.tooManyClinics}</p>
+          )}
+          <p className={styles.help}>{copy.clinicsHelp}</p>
+          {(organization.clinics ?? []).length === 0 ? (
+            <p className={styles.help}>{copy.calendarAfterClinic}</p>
+          ) : null}
+          {clinicDrafts.map((draft) => (
+            <ClinicEditor
+              key={draft.id}
+              draft={draft}
+              calendars={googleChoices}
+              takenIds={
+                new Set(
+                  clinicDrafts
+                    .filter((item) => item.id !== draft.id && item.calendarId)
+                    .map((item) => item.calendarId),
+                )
+              }
+              copy={copy}
+              showCalendar={(organization.clinics ?? []).some((clinic) => clinic.id === draft.id)}
+              onChange={(patch) =>
+                setClinicDrafts((current) =>
+                  current.map((item) => (item.id === draft.id ? { ...item, ...patch } : item)),
+                )
+              }
+              onRemove={() =>
+                setClinicDrafts((current) => current.filter((item) => item.id !== draft.id))
+              }
+            />
+          ))}
+          <h2 className={styles.sectionTitle}>{copy.color}</h2>
+          <div className={styles.row}>
+            <input
+              className={styles.color}
+              type="color"
+              name="accentColor"
+              value={form.accentColor}
+              onChange={update}
+              aria-label={copy.color}
+            />
+            <input
+              className={home.input}
+              name="accentColor"
+              value={form.accentColor}
+              onChange={update}
+              pattern="#[0-9a-fA-F]{6}"
+              aria-label={copy.colorHex}
+            />
+          </div>
+
+          <h2 className={styles.sectionTitle}>{copy.whatsapp}</h2>
+          <p className={styles.help}>{copy.whatsappHelp}</p>
+          <input
+            className={home.input}
+            name="whatsapp"
+            inputMode="tel"
+            autoComplete="tel"
+            placeholder={copy.whatsappPlaceholder}
+            value={form.whatsapp}
+            onChange={update}
+            aria-label={copy.whatsapp}
+          />
+
+          <h2 className={styles.sectionTitle}>{copy.images}</h2>
+          <p className={styles.help}>{copy.imagesHelp}</p>
+          <label className={home.submit}>
+            {copy.addImage}
+            <input
+              className={styles.file}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={stageImage}
+            />
+          </label>
+          {imageError ? (
+            <p className={styles.notice} role="alert">
+              {imageError}
+            </p>
+          ) : null}
+          {organization.images
+            .filter((image) => removedIds.includes(image.id))
+            .map((image) => (
+              <p className={styles.help} key={image.id}>
+                {copy.imageWillRemove}{" "}
+                <button className={home.language} type="button" onClick={() => keepImage(image.id)}>
+                  {copy.keepImage}
+                </button>
+              </p>
+            ))}
+        </form>
+        <div className={styles.previewColumn}>
+          <PagePreview
+            form={form}
+            city={visitorCity(previewClinics(clinicDrafts))}
+            clinics={organization.clinics ?? []}
+            copy={copy}
+            fallbackColor={organization.accentColor}
+            images={draftImages}
+            onRemove={discardImage}
+            slug={slug}
+            refreshKey={scheduleVersion}
+            onBooked={async () => {
+              const payload = await api(`/api/v1/organizations/${slug}/bookings`);
+              setBookings(payload.bookings);
+            }}
+          />
+          {hasUnsavedChanges(form, organization, imagesChanged) ||
+          clinicSignature(effectiveDrafts(clinicDrafts, googleChoices)) !==
+            clinicSignature(draftsFromOrganization(organization, googleChoices)) ? (
+            <p className={styles.help}>{copy.previewDraft}</p>
+          ) : null}
+          <button
+            className={`${home.submit} ${styles.saveButton}`}
+            type="submit"
+            form="business-editor"
+            disabled={saving}
+            aria-busy={saving}
+          >
+            {saving ? <span className={styles.spinner} aria-hidden="true" /> : null}
+            {saving ? copy.saving : copy.save}
+          </button>
+          {saveNotice ? (
+            <p className={styles.saved} role="status">
+              {saveNotice}
+            </p>
+          ) : null}
+          {saveError ? (
+            <p className={styles.notice} role="alert">
+              {saveError}
+            </p>
+          ) : null}
+        </div>
+        </div>
+        <h2 className={styles.sectionTitle}>{copy.automations}</h2>
+        <p className={styles.help}>{copy.automationsHelp}</p>
+        <label className={home.label}>
+          <input
+            form="business-editor"
+            type="checkbox"
+            name="emailConfirmation"
+            checked={form.emailConfirmation}
+            onChange={update}
+          />{" "}
+          {copy.emailConfirmation}
+        </label>
+        <label className={home.label}>
+          <input
+            form="business-editor"
+            type="checkbox"
+            name="emailReminder"
+            checked={form.emailReminder}
+            onChange={update}
+          />{" "}
+          {copy.emailReminder}
+        </label>
+        <label className={home.label} htmlFor="hours">
+          {copy.reminderHours}
+        </label>
+        <input
+          id="hours"
+          className={home.input}
+          form="business-editor"
+          name="reminderHoursBefore"
+          type="number"
+          min={1}
+          max={72}
+          value={form.reminderHoursBefore}
+          onChange={update}
+        />
+        </section>
+      ) : null}
+
+      {organization ? (
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>{copy.appointments}</h2>
+          {bookingsReady && bookings.length === 0 ? (
+            <p className={styles.help}>{copy.noAppointments}</p>
+          ) : null}
+          <ul className={styles.events}>
+            {bookings.map((booking) => (
+              <li className={styles.event} key={booking.id}>
+                <strong>{booking.name}</strong>
+                <div>{formatInterval(booking.start, booking.end, locale, false)}</div>
+                <div>{booking.phone}</div>
+                {organization.clinics?.find((clinic) => clinic.id === booking.clinicId)?.name ? (
+                  <div>{organization.clinics.find((clinic) => clinic.id === booking.clinicId).name}</div>
+                ) : null}
+                <button
+                  className={home.language}
+                  type="button"
+                  onClick={async () => {
+                    const payload = await api(
+                      `/api/v1/organizations/${slug}/bookings/${booking.id}`,
+                      { method: "DELETE" },
+                    );
+                    setBookings(payload.bookings);
+                    setScheduleVersion((version) => version + 1);
+                  }}
+                >
+                  {copy.removeBooking}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {organization && (organization.clinics ?? []).length > 0 ? (
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>{copy.googleTitle}</h2>
+          {organization.googleCalendar?.status === "not_configured" ? (
+            <p className={styles.help}>{copy.googleMissing}</p>
+          ) : null}
+          {organization.googleCalendar?.status === "not_connected" ? (
+            <a className={home.submit} href={`/api/v1/organizations/${slug}/google/start`}>
+              {copy.googleConnect}
+            </a>
+          ) : null}
+          {organization.googleCalendar?.status === "connected" ? (
+            <>
+              <p className={styles.help}>
+                {organization.googleCalendar.account
+                  ? `${organization.googleCalendar.account} · `
+                  : ""}
+                {copy.googleHelp}
+              </p>
+              {googleChoices.map((calendar) => (
+                <label className={home.label} key={calendar.id}>
+                  <input
+                    type="checkbox"
+                    checked={googlePick.includes(calendar.id)}
+                    disabled={calendar.accessRole !== "owner" || savingGoogle}
+                    onChange={() => {
+                      setGoogleError("");
+                      setGooglePick((current) => {
+                        if (current.includes(calendar.id)) {
+                          return current.filter((id) => id !== calendar.id);
+                        }
+                        if (current.length >= 3) return current;
+                        return [...current, calendar.id];
+                      });
+                    }}
+                  />{" "}
+                  {calendar.name}
+                  {calendar.accessRole !== "owner" ? ` · ${copy.googleReadOnly}` : ""}
+                </label>
+              ))}
+              {googleError ? (
+                <p className={styles.notice} role="alert">
+                  {googleError}
+                </p>
+              ) : null}
+              <div className={styles.row}>
+                <button
+                  className={home.submit}
+                  type="button"
+                  disabled={savingGoogle}
+                  onClick={async () => {
+                    setSavingGoogle(true);
+                    setGoogleError("");
+                    try {
+                      setOrganization(
+                        await api(`/api/v1/organizations/${slug}/google/calendars`, {
+                          method: "PUT",
+                          body: JSON.stringify({ ids: googlePick }),
+                        }),
+                      );
+                    } catch (caught) {
+                      setGoogleError(
+                        caught.code === "google_calendar_forbidden"
+                          ? copy.googleReadOnly
+                          : copy.googlePartial,
+                      );
+                    } finally {
+                      setSavingGoogle(false);
+                    }
+                  }}
+                >
+                  {copy.googleUse}
+                </button>
+                <button
+                  className={home.language}
+                  type="button"
+                  onClick={async () => {
+                    setOrganization(
+                      await api(`/api/v1/organizations/${slug}/google`, { method: "DELETE" }),
+                    );
+                    setGoogleChoices([]);
+                    setGooglePick([]);
+                  }}
+                >
+                  {copy.googleDisconnect}
+                </button>
+              </div>
+            </>
+          ) : null}
+          {organization.googleCalendar?.status !== "connected" && googleError ? (
+            <p className={styles.notice} role="alert">
+              {googleError}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {organization && (organization.clinics ?? []).length > 0 ? (
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>{copy.calendars}</h2>
+          <ol className={styles.steps}>
+            <li>{copy.calendarStep1}</li>
+            <li>{copy.calendarStep2}</li>
+            <li>{copy.calendarStep3}</li>
+          </ol>
+          <p className={styles.help}>{copy.calendarWrite}</p>
+          <p className={styles.help}>
+            {copy.calendarCount.replace("{count}", String(organization.calendarFeeds?.length ?? 0))}
+          </p>
+          <ul className={styles.events}>
+            {(organization.calendarFeeds ?? []).map((feed) => (
+              <li className={styles.event} key={feed.id}>
+                <strong>{feed.name}</strong>
+                <div>{feed.account && feed.account !== feed.name ? feed.account : feed.host}</div>
+                <button
+                  className={home.language}
+                  type="button"
+                  onClick={() => onCalendarRemove(feed.id)}
+                >
+                  {copy.calendarRemove}
+                </button>
+                {feed.events.length === 0 ? <p className={styles.help}>{copy.calendarEmpty}</p> : null}
+                {feed.events.length > 0 ? (
+                  <ul className={styles.events}>
+                    {feed.events.map((event) => (
+                      <li key={`${feed.id}-${event.start}-${event.summary}`}>
+                        <strong>{event.summary}</strong>
+                        {event.busy === false ? ` · ${copy.doesNotBlock}` : null}
+                        <div>{formatInterval(event.start, event.end, locale, event.allDay)}</div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {(organization.calendarFeeds?.length ?? 0) < 3 ? (
+            <form onSubmit={onCalendarLink}>
+              <label className={home.label} htmlFor="calendar-url">
+                {copy.calendarLinkLabel}
+              </label>
+              <input
+                id="calendar-url"
+                className={home.input}
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck="false"
+                placeholder="https://"
+                value={calendarUrl}
+                onChange={(event) => setCalendarUrl(event.target.value)}
+                required
+              />
+              {calendarError ? (
+                <p className={styles.notice} role="alert">
+                  {calendarError}
+                </p>
+              ) : null}
+              {calendarNotice ? (
+                <p className={styles.status} role="status">
+                  {calendarNotice}
+                </p>
+              ) : null}
+              <button className={home.submit} type="submit" disabled={readingCalendar}>
+                {readingCalendar ? copy.calendarReading : copy.calendarRead}
+              </button>
+            </form>
+          ) : (
+            <p className={styles.help}>{copy.calendarLimit}</p>
+          )}
+          <p className={styles.help}>{copy.calendarNames}</p>
+        </section>
+      ) : null}
+    </div>
+  );
+}

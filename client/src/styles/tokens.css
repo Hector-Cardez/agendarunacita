@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light;
+  --bg: #f3f0e8;
+  --surface: #fffdf8;
+  --ink: #1c1915;
+  --muted: #5c564c;
+  --line: #ddd6c8;
+  --accent: #0c5c45;
+  --accent-ink: #ffffff;
+  --focus: #0c5c45;
+  --space: 1rem;
+  --radius: 14px;
+  --font: "Avenir Next", "Segoe UI", sans-serif;
+  --shadow: 0 1px 0 rgb(28 25 21 / 6%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
