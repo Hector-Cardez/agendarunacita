@@ -4,8 +4,12 @@ import { BookingPanel } from "./BookingPanel.jsx";
 import styles from "./business.module.css";
 
 export function visitorCity(clinics) {
-  if (clinics.length === 1) return clinics[0].place || "";
-  return "";
+  if (clinics.length !== 1) return "";
+  const clinic = clinics[0];
+  const place = (clinic.place || "").trim();
+  const name = (clinic.name || "").trim();
+  if (!name || !place || place === name || place.startsWith(`${name},`)) return place || name;
+  return `${name}\n${place}`;
 }
 
 export function BusinessCard({
@@ -22,6 +26,7 @@ export function BusinessCard({
   onBooked,
   refreshKey,
   clinics = [],
+  publishedClinicIds,
   extra = null,
 }) {
   const Title = heading;
@@ -35,7 +40,13 @@ export function BusinessCard({
       <header className={styles.heroBar}>
         <Title className={styles.heroTitle}>{name || "\u00a0"}</Title>
         {summary ? <p className={styles.heroSummary}>{summary}</p> : null}
-        {city ? <p>{city}</p> : null}
+        {city
+          ? city.split("\n").map((line, index) => (
+              <p key={`${index}-${line}`} className={index === 0 && city.includes("\n") ? styles.heroPlaceName : undefined}>
+                {line}
+              </p>
+            ))
+          : null}
       </header>
       <div className={styles.heroBody}>
         {images.length > 0 ? (
@@ -58,7 +69,13 @@ export function BusinessCard({
           </a>
         ) : null}
         {slug ? (
-          <BookingPanel slug={slug} clinics={clinics} onBooked={onBooked} refreshKey={refreshKey} />
+          <BookingPanel
+            slug={slug}
+            clinics={clinics}
+            publishedClinicIds={publishedClinicIds}
+            onBooked={onBooked}
+            refreshKey={refreshKey}
+          />
         ) : null}
         {extra}
       </div>

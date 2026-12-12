@@ -5,7 +5,7 @@ import { api } from "../../lib/api.js";
 import { formatHour, todayInZone } from "../../lib/when.js";
 import styles from "./business.module.css";
 
-export function BookingPanel({ slug, clinics = [], onBooked, refreshKey = 0 }) {
+export function BookingPanel({ slug, clinics = [], publishedClinicIds, onBooked, refreshKey = 0 }) {
   const { copy, locale } = useLocale();
   const [date, setDate] = useState(todayInZone);
   const [slots, setSlots] = useState([]);
@@ -18,6 +18,7 @@ export function BookingPanel({ slug, clinics = [], onBooked, refreshKey = 0 }) {
   const [ready, setReady] = useState(false);
   const [clinicId, setClinicId] = useState("");
   const clinicKey = clinics.map((clinic) => clinic.id).join(",");
+  const canLoadHours = Boolean(clinicId) && (!publishedClinicIds || publishedClinicIds.includes(clinicId));
 
   useEffect(() => {
     setClinicId((current) => {
@@ -27,9 +28,10 @@ export function BookingPanel({ slug, clinics = [], onBooked, refreshKey = 0 }) {
   }, [clinicKey, clinics]);
 
   useEffect(() => {
-    if (clinics.length === 0 || (clinics.length > 1 && !clinicId)) {
+    if (clinics.length === 0 || (clinics.length > 1 && !clinicId) || !canLoadHours) {
       setSlots([]);
       setSelected("");
+      setError("");
       setReady(false);
       return undefined;
     }
@@ -57,7 +59,7 @@ export function BookingPanel({ slug, clinics = [], onBooked, refreshKey = 0 }) {
     return () => {
       cancelled = true;
     };
-  }, [slug, date, copy.saveFailed, refreshKey, clinicId, clinics.length]);
+  }, [slug, date, copy.saveFailed, refreshKey, clinicId, clinics.length, canLoadHours]);
 
   async function onBook(event) {
     event.preventDefault();
@@ -126,10 +128,12 @@ export function BookingPanel({ slug, clinics = [], onBooked, refreshKey = 0 }) {
             ))}
           </div>
         </>
-      ) : (
+      ) : canLoadHours ? (
         <p className={styles.help}>{copy.bookHelp}</p>
+      ) : (
+        <p className={styles.help}>{copy.noClinicHours}</p>
       )}
-      {clinics.length > 1 && !clinicId ? null : (
+      {clinics.length > 1 && !clinicId ? null : canLoadHours ? (
         <>
       <label className={home.label} htmlFor="visit-date">
         {copy.bookDate}
@@ -211,7 +215,7 @@ export function BookingPanel({ slug, clinics = [], onBooked, refreshKey = 0 }) {
         </p>
       ) : null}
         </>
-      )}
+      ) : null}
     </section>
   );
 }

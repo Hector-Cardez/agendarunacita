@@ -1,6 +1,11 @@
-import sharp from "sharp";
-
 export async function normalizeUpload(buffer) {
+  let sharp;
+  try {
+    sharp = (await import("sharp")).default;
+  } catch {
+    return null;
+  }
+
   try {
     const metadata = await sharp(buffer, {
       failOn: "error",

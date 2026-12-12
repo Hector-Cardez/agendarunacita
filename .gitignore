@@ -1,5 +1,8 @@
 node_modules/
 dist/
+public/
+.vercel
+.wrangler/
 server/var/
 coverage/
 .env

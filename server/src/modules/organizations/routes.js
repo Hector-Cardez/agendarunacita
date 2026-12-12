@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import { formatPlace } from "@agendarunacita/contracts";
 import { httpError } from "../../http/errors.js";
@@ -21,6 +21,17 @@ import {
 import { listCalendarFeeds } from "./store.js";
 
 const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function toImageBuffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value) || value?.type === "Buffer") {
+    return Buffer.from(value.data ?? value);
+  }
+  if (typeof value === "string") return Buffer.from(value, "base64");
+  return Buffer.from(value);
+}
 
 function calendarViews(organization) {
   const now = Date.now();
@@ -144,6 +155,21 @@ async function publishBooking(google, organization, booking) {
   }
 }
 
+function tokenMatches(expected, presented) {
+  const left = createHash("sha256").update(String(expected)).digest();
+  const right = createHash("sha256").update(String(presented)).digest();
+  return timingSafeEqual(left, right);
+}
+
+function isPublicOrganizationRoute(req) {
+  const path = req.path;
+  if (req.method === "GET" && /^\/[^/]+$/.test(path)) return true;
+  if (req.method === "GET" && /^\/[^/]+\/images\/[^/]+$/.test(path)) return true;
+  if (req.method === "GET" && /^\/[^/]+\/availability$/.test(path)) return true;
+  if (req.method === "POST" && /^\/[^/]+\/bookings$/.test(path)) return true;
+  return false;
+}
+
 export function mountOrganizations(
   app,
   {
@@ -152,11 +178,27 @@ export function mountOrganizations(
     google,
     postal,
     publicOrigin = "http://127.0.0.1:5173",
+    adminToken = "",
+    requireAdmin = false,
   },
 ) {
   const router = Router();
   const googleConfigured = Boolean(google?.configured);
   const present = (organization) => toPublic(organization, googleConfigured);
+
+  router.use((req, _res, next) => {
+    if (!requireAdmin || isPublicOrganizationRoute(req)) {
+      next();
+      return;
+    }
+    const header = String(req.headers.authorization ?? "");
+    const presented = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+    if (!adminToken || !tokenMatches(adminToken, presented)) {
+      next(httpError(401, "admin_required", "Sign in to change this page."));
+      return;
+    }
+    next();
+  });
 
   app.get("/api/v1/google/callback", async (req, res) => {
     const slug = google?.consumeState(String(req.query.state ?? ""));
@@ -211,10 +253,13 @@ export function mountOrganizations(
     }
     const image = await organizations().readImage(req.params.slug, req.params.imageId);
     if (!image) throw httpError(404, "not_found", "Not Found");
+    const bytes = toImageBuffer(image.buffer);
+    res.status(200);
     res.setHeader("Content-Type", image.contentType);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, max-age=3600");
-    res.send(image.buffer);
+    res.setHeader("Content-Length", String(bytes.length));
+    res.end(bytes);
   });
 
   router.post("/:slug/images", async (req, res) => {
@@ -369,8 +414,9 @@ export function mountOrganizations(
     }
     const usedCalendars = new Set();
     const usedNames = new Set();
-    const clinics = input.map((clinic) => {
-      const found = postal.lookup(clinic.postalCode);
+    const clinics = [];
+    for (const clinic of input) {
+      const found = await Promise.resolve(postal.lookup(clinic.postalCode));
       if (!found) {
         throw httpError(422, "unknown_postal_code", "That postal code is not in the Mexican catalog.");
       }
@@ -403,7 +449,7 @@ export function mountOrganizations(
         municipality: found.municipality,
         state: found.state,
       };
-      return {
+      clinics.push({
         id: clinic.id ?? randomUUID(),
         name,
         postalCode: found.postalCode,
@@ -413,8 +459,8 @@ export function mountOrganizations(
         neighborhood: clinic.neighborhood,
         place: formatPlace(location),
         calendarId,
-      };
-    });
+      });
+    }
     res.json(present(await organizations().setClinics(req.params.slug, clinics)));
   });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { slugify } from "@agendarunacita/contracts";
 import { httpError } from "../../http/errors.js";
 import { busyIntervals, overlaps } from "./availability.js";
 
@@ -25,16 +26,6 @@ export function listCalendarFeeds(organization) {
   ];
 }
 
-export function slugify(name) {
-  return name
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-}
-
 function blank(slug, name) {
   return {
     id: randomUUID(),
@@ -57,9 +48,50 @@ function blank(slug, name) {
   };
 }
 
-export function createOrganizationStore(dataDir) {
+function fileBackend(dataDir) {
   const file = path.join(dataDir, "organizations.json");
   const imageRoot = path.resolve(dataDir, "images");
+
+  function imageFile(slug, id, ext) {
+    const full = path.resolve(imageRoot, slug, `${id}.${ext}`);
+    if (!full.startsWith(`${imageRoot}${path.sep}`)) {
+      throw httpError(404, "not_found", "Not Found");
+    }
+    return full;
+  }
+
+  return {
+    async readAll() {
+      try {
+        const parsed = JSON.parse(await readFile(file, "utf8"));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      }
+    },
+    async writeAll(rows) {
+      await mkdir(dataDir, { recursive: true });
+      const temporary = `${file}.${process.pid}.tmp`;
+      await writeFile(temporary, JSON.stringify(rows));
+      await rename(temporary, file);
+    },
+    async saveImage(slug, id, ext, buffer) {
+      const destination = imageFile(slug, id, ext);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await writeFile(destination, buffer);
+    },
+    async deleteImage(slug, id, ext) {
+      await rm(imageFile(slug, id, ext), { force: true });
+    },
+    async loadImage(slug, id, ext) {
+      return readFile(imageFile(slug, id, ext));
+    },
+  };
+}
+
+export function createOrganizationStore(dataDir, backend) {
+  const io = backend ?? fileBackend(dataDir);
   let chain = Promise.resolve();
 
   function enqueue(task) {
@@ -72,13 +104,7 @@ export function createOrganizationStore(dataDir) {
   }
 
   async function readAll() {
-    try {
-      const parsed = JSON.parse(await readFile(file, "utf8"));
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (error) {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    }
+    return io.readAll();
   }
 
   async function writeAll(rows) {
@@ -86,18 +112,7 @@ export function createOrganizationStore(dataDir) {
       delete row.city;
       delete row.location;
     }
-    await mkdir(dataDir, { recursive: true });
-    const temporary = `${file}.${process.pid}.tmp`;
-    await writeFile(temporary, JSON.stringify(rows));
-    await rename(temporary, file);
-  }
-
-  function imageFile(slug, id, ext) {
-    const full = path.resolve(imageRoot, slug, `${id}.${ext}`);
-    if (!full.startsWith(`${imageRoot}${path.sep}`)) {
-      throw httpError(404, "not_found", "Not Found");
-    }
-    return full;
+    await io.writeAll(rows);
   }
 
   return {
@@ -321,9 +336,7 @@ export function createOrganizationStore(dataDir) {
           throw httpError(422, "too_many_images", "This page can hold 6 images.");
         }
         const id = randomUUID();
-        const destination = imageFile(slug, id, ext);
-        await mkdir(path.dirname(destination), { recursive: true });
-        await writeFile(destination, buffer);
+        await io.saveImage(slug, id, ext, buffer, contentType);
         organization.images.push({ id, ext, contentType, alt });
         organization.updatedAt = new Date().toISOString();
         await writeAll(rows);
@@ -341,7 +354,7 @@ export function createOrganizationStore(dataDir) {
         organization.images = organization.images.filter((item) => item.id !== imageId);
         organization.updatedAt = new Date().toISOString();
         await writeAll(rows);
-        await rm(imageFile(slug, image.id, image.ext), { force: true });
+        await io.deleteImage(slug, image.id, image.ext);
         return organization;
       });
     },
@@ -350,9 +363,8 @@ export function createOrganizationStore(dataDir) {
       const organization = await this.findBySlug(slug);
       const image = organization?.images.find((item) => item.id === imageId);
       if (!image) return null;
-      const full = imageFile(slug, image.id, image.ext);
       return {
-        buffer: await readFile(full),
+        buffer: await io.loadImage(slug, image.id, image.ext),
         contentType: image.contentType,
       };
     },

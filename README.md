@@ -22,6 +22,20 @@ npm run dev
 
 Open http://127.0.0.1:5173/. The API listens on http://127.0.0.1:3000/, and the page proxies `/api`.
 
+## Deploy
+
+The same image serves the page and `/api`. Business files live in `DATA_DIR` (`/data` in the image).
+
+Railway reads `railway.json`, builds the `Dockerfile`, and checks `/api/v1/health/live`. Mount a volume at `/data` so a new deploy does not erase the businesses. Set `PUBLIC_ORIGIN` and `GOOGLE_REDIRECT_URI` to the public `https` address. The Google redirect has to match that address exactly.
+
+Cloudflare serves the page and the API from one Worker (`worker/server.js`, `wrangler.jsonc`). Businesses live in the D1 database `agendarunacita`, which is separate from any other database on the account. Photos live in that same database, not in the project folder. The admin password is a Worker secret, not a file in this folder. Deploy only while Wrangler is logged into the account that owns that database. Do not upload `.env` or `server/var`.
+
+```bash
+npx wrangler deploy
+```
+
+Vercel and Railway are not the host for this site. Vercel's disk is temporary, and a Railway volume is a second copy of the businesses.
+
 ## Read first
 
 - [Product scope](docs/product.md)

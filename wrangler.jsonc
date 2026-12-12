@@ -1,0 +1,30 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "agendarunacita",
+	"main": "worker/server.js",
+	"compatibility_date": "2026-12-12",
+	"observability": {
+		"enabled": true,
+		"traces": {
+			"enabled": true
+		}
+	},
+	"assets": {
+		"directory": "./client/dist",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*"
+		]
+	},
+  "vars": {
+    "REQUIRE_ADMIN": "1",
+    "PUBLIC_ORIGIN": "https://agendarunacita.hector-cardez.workers.dev"
+  },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "agendarunacita",
+			"database_id": "9d653471-73ec-4ca9-a54c-c5c0e876ac5f"
+		}
+	]
+}

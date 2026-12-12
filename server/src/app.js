@@ -1,3 +1,4 @@
+import path from "node:path";
 import express from "express";
 import helmet from "helmet";
 import { healthLivePath, healthReadyPath } from "@agendarunacita/contracts";
@@ -7,9 +8,21 @@ import { mountOrganizations } from "./modules/organizations/routes.js";
 import { createOrganizationStore } from "./modules/organizations/store.js";
 import { createPostalCatalog } from "./modules/postal/catalog.js";
 
-export function createApp({ config, logger, store, readCalendar, google, postalCatalog }) {
+function mountClient(app, clientDist) {
+  app.use(express.static(clientDist, { index: false, redirect: false }));
+  app.use((req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    if (req.path === "/api" || req.path.startsWith("/api/")) return next();
+    res.sendFile(path.join(clientDist, "index.html"), (error) => {
+      if (error) next();
+    });
+  });
+}
+
+export function createApp({ config, logger, store, readCalendar, google, postalCatalog, clientDist }) {
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", 1);
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -28,6 +41,10 @@ export function createApp({ config, logger, store, readCalendar, google, postalC
 
   // No database pool exists yet, so this cannot claim PostgreSQL is reachable.
   app.get(healthReadyPath, (_req, res) => {
+    if (config.database === "d1") {
+      res.json({ status: "ready", database: "d1" });
+      return;
+    }
     if (!config.databaseUrl) {
       res.json({ status: "ready", database: "not_configured" });
       return;
@@ -54,11 +71,11 @@ export function createApp({ config, logger, store, readCalendar, google, postalC
     return activeStore;
   }
   const postal = postalCatalog ?? createPostalCatalog(config.dataDir);
-  app.get("/api/v1/postal-codes/:code", (req, res) => {
+  app.get("/api/v1/postal-codes/:code", async (req, res) => {
     if (!/^\d{5}$/.test(req.params.code)) {
       throw httpError(400, "invalid_body", "The request fields are not valid.");
     }
-    const place = postal.lookup(req.params.code);
+    const place = await Promise.resolve(postal.lookup(req.params.code));
     if (!place) {
       throw httpError(404, "unknown_postal_code", "That postal code is not in the Mexican catalog.");
     }
@@ -71,7 +88,11 @@ export function createApp({ config, logger, store, readCalendar, google, postalC
     google: google ?? createGoogleCalendar(config),
     postal,
     publicOrigin: config.publicOrigin || "http://127.0.0.1:5173",
+    adminToken: config.adminToken ?? "",
+    requireAdmin: config.requireAdmin === true,
   });
+
+  if (clientDist) mountClient(app, clientDist);
 
   app.use(notFound);
   app.use(errorHandler);

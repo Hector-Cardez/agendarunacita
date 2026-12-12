@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config/env.js";
@@ -19,6 +20,14 @@ function loadLocalEnv() {
   }
 }
 
+function builtClient() {
+  const configured = process.env.CLIENT_DIST;
+  const candidate = configured
+    ? path.resolve(configured)
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../client/dist");
+  return existsSync(path.join(candidate, "index.html")) ? candidate : null;
+}
+
 loadLocalEnv();
 const config = loadConfig();
 config.dataDir ??= path.resolve("var");
@@ -26,7 +35,7 @@ const logger = pino({
   level: config.nodeEnv === "test" ? "silent" : "info",
   redact: ["req.headers.authorization", "req.headers.cookie"],
 });
-const app = createApp({ config, logger });
+const app = createApp({ config, logger, clientDist: builtClient() });
 
 const server = app.listen(config.port, config.host, () => {
   logger.info({ host: config.host, port: config.port }, "api_listening");

@@ -1,5 +1,11 @@
 export async function api(path, options = {}) {
   const headers = { ...(options.headers ?? {}) };
+  try {
+    const token = sessionStorage.getItem("agendar-admin-token");
+    if (token && !headers.authorization) headers.authorization = `Bearer ${token}`;
+  } catch {
+    // Private browsing can block storage. The request continues without a password.
+  }
   if (options.body && !(options.body instanceof FormData) && !headers["content-type"]) {
     headers["content-type"] = "application/json";
   }

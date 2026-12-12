@@ -1,6 +1,16 @@
 export const healthLivePath = "/api/v1/health/live";
 export const healthReadyPath = "/api/v1/health/ready";
 
+export function slugify(name) {
+  return String(name ?? "")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
 export function businessPaths(slug) {
   return {
     publicPath: `/${slug}`,

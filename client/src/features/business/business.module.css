@@ -163,6 +163,10 @@
   font-weight: 500;
 }
 
+.heroPlaceName {
+  font-weight: 700;
+}
+
 .whatsapp {
   display: inline-flex;
   align-items: center;

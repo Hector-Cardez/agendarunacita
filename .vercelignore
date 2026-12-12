@@ -1,0 +1,5 @@
+.env
+server/var
+.git
+coverage
+*.log

@@ -237,7 +237,19 @@ function ClinicEditor({ draft, calendars, takenIds, copy, onChange, onRemove, sh
   );
 }
 
-function PagePreview({ form, city, clinics, copy, fallbackColor, images, onRemove, slug, onBooked, refreshKey }) {
+function PagePreview({
+  form,
+  city,
+  clinics,
+  publishedClinicIds,
+  copy,
+  fallbackColor,
+  images,
+  onRemove,
+  slug,
+  onBooked,
+  refreshKey,
+}) {
   const accent = previewAccent(form.accentColor, fallbackColor);
   const digits = form.whatsapp.replace(/\D/g, "");
   const whatsapp = digits.length >= 10 ? `52${digits.slice(-10)}` : "";
@@ -257,6 +269,7 @@ function PagePreview({ form, city, clinics, copy, fallbackColor, images, onRemov
         slug={slug}
         heading="h2"
         clinics={clinics}
+        publishedClinicIds={publishedClinicIds}
         onRemoveImage={onRemove}
         onBooked={onBooked}
         refreshKey={refreshKey}
@@ -305,6 +318,9 @@ export function AdminPage() {
   const [savingGoogle, setSavingGoogle] = useState(false);
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [clinicDrafts, setClinicDrafts] = useState([]);
+  const [locked, setLocked] = useState(false);
+  const [password, setPassword] = useState("");
+  const [adminGate, setAdminGate] = useState(0);
   const pendingRef = useRef([]);
   pendingRef.current = pendingImages;
 
@@ -319,6 +335,7 @@ export function AdminPage() {
     let cancelled = false;
     setOrganization(null);
     setMissing(false);
+    setLocked(false);
     setError("");
     setRemovedIds([]);
     setPendingImages((current) => {
@@ -348,12 +365,13 @@ export function AdminPage() {
       })
       .catch((caught) => {
         if (!cancelled && caught.code === "not_found") setMissing(true);
+        else if (!cancelled && caught.code === "admin_required") setLocked(true);
         else if (!cancelled) setError(copyRef.current.loadFailed);
       });
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, adminGate]);
 
   useEffect(() => {
     if (searchParams.get("google") === "denied") setGoogleError(copy.googleDenied);
@@ -615,10 +633,30 @@ export function AdminPage() {
 
   const paths = businessPaths(slug);
 
+  function onUnlock(event) {
+    event.preventDefault();
+    try {
+      sessionStorage.setItem("agendar-admin-token", password);
+    } catch {
+      setError(copy.adminLockFailed);
+      return;
+    }
+    setPassword("");
+    setLocked(false);
+    setAdminGate((value) => value + 1);
+  }
+
+  let savedAdmin = false;
+  try {
+    savedAdmin = Boolean(sessionStorage.getItem("agendar-admin-token"));
+  } catch {
+    savedAdmin = false;
+  }
+
   return (
     <div className={`${styles.shell} ${styles.shellWide}`}>
       <SiteHeader />
-      <p className={styles.notice}>{copy.localAdminNotice}</p>
+      {savedAdmin || locked ? null : <p className={styles.notice}>{copy.localAdminNotice}</p>}
       {error ? (
         <p className={styles.notice} role="alert">
           {error}
@@ -630,7 +668,29 @@ export function AdminPage() {
         </p>
       ) : null}
 
-      {missing ? (
+      {locked ? (
+        <form className={styles.section} onSubmit={onUnlock}>
+          <h1 className={styles.sectionTitle}>{copy.adminLockTitle}</h1>
+          <p className={styles.help}>{copy.adminLockHelp}</p>
+          <label className={home.label} htmlFor="admin-password">
+            {copy.adminLockLabel}
+          </label>
+          <input
+            id="admin-password"
+            className={home.input}
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+          />
+          <button className={home.submit} type="submit">
+            {copy.adminLockAction}
+          </button>
+        </form>
+      ) : null}
+
+      {missing && !locked ? (
         <form className={styles.section} onSubmit={onCreate}>
           <h1 className={styles.sectionTitle}>{copy.adminTitle}</h1>
           <p className={styles.help}>{copy.createAtAddress}</p>
@@ -806,7 +866,8 @@ export function AdminPage() {
           <PagePreview
             form={form}
             city={visitorCity(previewClinics(clinicDrafts))}
-            clinics={organization.clinics ?? []}
+            clinics={previewClinics(clinicDrafts)}
+            publishedClinicIds={(organization.clinics ?? []).map((clinic) => clinic.id)}
             copy={copy}
             fallbackColor={organization.accentColor}
             images={draftImages}
