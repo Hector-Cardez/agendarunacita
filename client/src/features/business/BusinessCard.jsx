@@ -28,9 +28,12 @@ export function BusinessCard({
   clinics = [],
   publishedClinicIds,
   extra = null,
+  reserve = false,
 }) {
   const Title = heading;
   const chat = whatsappHref(whatsapp, copy.whatsappDraft.replaceAll("{name}", name || ""));
+  const placeLines = (city || "").split("\n").filter((line) => line.trim());
+  const shownPlace = reserve && placeLines.length > 0 ? [placeLines[0], placeLines[1] ?? ""] : placeLines;
 
   return (
     <article
@@ -39,14 +42,19 @@ export function BusinessCard({
     >
       <header className={styles.heroBar}>
         <Title className={styles.heroTitle}>{name || "\u00a0"}</Title>
-        {summary ? <p className={styles.heroSummary}>{summary}</p> : null}
-        {city
-          ? city.split("\n").map((line, index) => (
-              <p key={`${index}-${line}`} className={index === 0 && city.includes("\n") ? styles.heroPlaceName : undefined}>
-                {line}
+        {reserve || summary ? <p className={styles.heroSummary}>{summary || "\u00a0"}</p> : null}
+        {shownPlace.length > 0 ? (
+          <div className={reserve ? styles.heroPlaceSlot : undefined}>
+            {shownPlace.map((line, index) => (
+              <p
+                key={index}
+                className={index === 0 && placeLines.length > 1 ? styles.heroPlaceName : undefined}
+              >
+                {line || "\u00a0"}
               </p>
-            ))
-          : null}
+            ))}
+          </div>
+        ) : null}
       </header>
       <div className={styles.heroBody}>
         {images.length > 0 ? (
@@ -67,6 +75,10 @@ export function BusinessCard({
           <a className={styles.whatsapp} href={chat} target="_blank" rel="noreferrer">
             {copy.whatsappButton}
           </a>
+        ) : reserve ? (
+          <span className={`${styles.whatsapp} ${styles.whatsappHold}`} aria-hidden="true">
+            {copy.whatsappButton}
+          </span>
         ) : null}
         {slug ? (
           <BookingPanel

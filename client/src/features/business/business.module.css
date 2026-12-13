@@ -160,6 +160,14 @@
   font-weight: 700;
 }
 
+.whatsappHold {
+  visibility: hidden;
+}
+
+.heroPlaceSlot {
+  display: grid;
+}
+
 .whatsapp {
   display: inline-flex;
   align-items: center;
@@ -232,6 +240,13 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.clinicConfirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem 0.75rem;
 }
 
@@ -321,6 +336,15 @@
 
 .preview .heroBar p {
   margin: 0.2rem 0 0;
+}
+
+.preview .heroSummary {
+  min-height: calc(1.4em * 4);
+}
+
+.preview .heroPlaceSlot p {
+  line-height: 1.35;
+  min-height: 1.35em;
 }
 
 .preview .gallery li {

@@ -131,7 +131,9 @@ export function BookingPanel({ slug, clinics = [], publishedClinicIds, onBooked,
       ) : canLoadHours ? (
         <p className={styles.help}>{copy.bookHelp}</p>
       ) : (
-        <p className={styles.help}>{copy.noClinicHours}</p>
+        <p className={styles.help}>
+          {publishedClinicIds ? copy.hoursAfterSave : copy.noClinicHours}
+        </p>
       )}
       {clinics.length > 1 && !clinicId ? null : canLoadHours ? (
         <>
@@ -203,6 +205,8 @@ export function BookingPanel({ slug, clinics = [], publishedClinicIds, onBooked,
             {loading ? copy.bookSending : copy.bookSubmit}
           </button>
         </form>
+      ) : clinics.length > 1 && publishedClinicIds ? (
+        <p className={styles.help}>{copy.hoursAfterSave}</p>
       ) : null}
       {!selected && error ? (
         <p className={styles.notice} role="alert">

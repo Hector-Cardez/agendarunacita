@@ -95,6 +95,62 @@ function previewClinics(drafts) {
     }));
 }
 
+function draftKey(slug) {
+  return `agendar-clinic-draft:${slug}`;
+}
+
+function readClinicStash(slug) {
+  try {
+    const raw = sessionStorage.getItem(draftKey(slug));
+    if (!raw) return null;
+    sessionStorage.removeItem(draftKey(slug));
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function cleanDraft(draft) {
+  if (!draft || typeof draft.id !== "string" || draft.id.length > 80) return null;
+  return {
+    id: draft.id,
+    name: String(draft.name ?? "").slice(0, 40),
+    postalCode: String(draft.postalCode ?? "").replace(/\D/g, "").slice(0, 5),
+    neighborhood: String(draft.neighborhood ?? "").slice(0, 100),
+    calendarId: String(draft.calendarId ?? "").slice(0, 300),
+    googleAccountId: String(draft.googleAccountId ?? "").slice(0, 80),
+    placeState: String(draft.placeState ?? "").slice(0, 80),
+    placeMunicipality: String(draft.placeMunicipality ?? "").slice(0, 80),
+    placeCity: String(draft.placeCity ?? "").slice(0, 80),
+    calendarTouched: true,
+  };
+}
+
+function formFromStash(base, saved) {
+  if (!saved || typeof saved !== "object") return base;
+  const color =
+    typeof saved.accentColor === "string" && /^#[0-9a-fA-F]{6}$/.test(saved.accentColor)
+      ? saved.accentColor
+      : base.accentColor;
+  const hours = Number(saved.reminderHoursBefore);
+  return {
+    name: typeof saved.name === "string" ? saved.name.slice(0, 99) : base.name,
+    summary: typeof saved.summary === "string" ? saved.summary.slice(0, 150) : base.summary,
+    accentColor: color,
+    whatsapp:
+      typeof saved.whatsapp === "string" ? saved.whatsapp.replace(/\D/g, "").slice(0, 10) : base.whatsapp,
+    emailConfirmation:
+      typeof saved.emailConfirmation === "boolean" ? saved.emailConfirmation : base.emailConfirmation,
+    emailReminder: typeof saved.emailReminder === "boolean" ? saved.emailReminder : base.emailReminder,
+    reminderHoursBefore: Number.isInteger(hours) && hours >= 1 && hours <= 72 ? hours : base.reminderHoursBefore,
+  };
+}
+
+function clinicLabel(draft) {
+  return (draft.name || draft.neighborhood || "").toLocaleLowerCase("es-MX");
+}
+
 function ClinicEditor({
   draft,
   calendars,
@@ -103,11 +159,22 @@ function ClinicEditor({
   onChange,
   onRemove,
   googleStatus,
-  connectHref,
+  onConnect,
   showAccount,
+  nameTaken,
+  autoFocus,
+  isNew,
 }) {
+  const cardRef = useRef(null);
+  const postalRef = useRef(null);
   const [choices, setChoices] = useState([]);
   const [status, setStatus] = useState("");
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    postalRef.current?.focus();
+    cardRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [autoFocus]);
 
   useEffect(() => {
     if (!/^\d{5}$/.test(draft.postalCode)) {
@@ -159,14 +226,29 @@ function ClinicEditor({
         })
       : "";
 
+  const step = !/^\d{5}$/.test(draft.postalCode)
+    ? copy.clinicStepPostal
+    : !draft.neighborhood
+      ? copy.clinicStepNeighborhood
+      : nameTaken
+        ? copy.clinicNameNeeded
+        : isNew
+          ? copy.clinicStepSave
+          : "";
+
   return (
-    <div className={styles.clinicCard}>
+    <div className={styles.clinicCard} ref={cardRef}>
       <div className={styles.clinicHead}>
         <p className={styles.placeReady}>{draft.name || draft.neighborhood || copy.clinicNew}</p>
         <button className={home.language} type="button" onClick={onRemove}>
           {copy.removeClinic}
         </button>
       </div>
+      {status === "invalid" || status === "loading" || !step ? null : (
+        <p className={styles.help} aria-live="polite">
+          {step}
+        </p>
+      )}
       <label className={home.label} htmlFor={`clinic-postal-${draft.id}`}>
         {copy.postalCode}
       </label>
@@ -176,6 +258,7 @@ function ClinicEditor({
         inputMode="numeric"
         autoComplete="postal-code"
         maxLength={5}
+        ref={postalRef}
         value={draft.postalCode}
         onChange={(event) =>
           onChange({
@@ -213,7 +296,14 @@ function ClinicEditor({
           </select>
         </>
       ) : null}
-      {readyPlace ? <p className={styles.placeReady}>{readyPlace}</p> : null}
+      {readyPlace ? (
+        <p className={styles.help}>
+          {copy.clinicPatientSees}: {draft.name ? `${draft.name}. ` : ""}
+          {readyPlace}
+        </p>
+      ) : null}
+      {draft.neighborhood || draft.name || draft.calendarId ? (
+      <>
       <label className={home.label} htmlFor={`clinic-name-${draft.id}`}>
         {copy.clinicName}
       </label>
@@ -221,7 +311,8 @@ function ClinicEditor({
         id={`clinic-name-${draft.id}`}
         className={home.input}
         value={draft.name}
-        placeholder={draft.neighborhood}
+        maxLength={40}
+        placeholder={copy.clinicNameExample}
         onChange={(event) => onChange({ name: event.target.value })}
       />
       <p className={styles.help}>{copy.clinicNameHint}</p>
@@ -256,9 +347,9 @@ function ClinicEditor({
         <>
           <p className={styles.placeReady}>{copy.clinicCalendar}</p>
           <p className={styles.help}>{copy.clinicCalendarConnect}</p>
-          <a className={home.submit} href={connectHref}>
+          <button className={home.submit} type="button" onClick={onConnect}>
             {copy.googleConnect}
-          </a>
+          </button>
         </>
       ) : (
         <>
@@ -268,6 +359,8 @@ function ClinicEditor({
           </p>
         </>
       )}
+      </>
+      ) : null}
     </div>
   );
 }
@@ -308,6 +401,7 @@ function PagePreview({
         onRemoveImage={onRemove}
         onBooked={onBooked}
         refreshKey={refreshKey}
+        reserve
       />
     </section>
   );
@@ -350,6 +444,8 @@ export function AdminPage() {
   const [locked, setLocked] = useState(false);
   const [password, setPassword] = useState("");
   const [adminGate, setAdminGate] = useState(0);
+  const [focusClinicId, setFocusClinicId] = useState("");
+  const [removedClinics, setRemovedClinics] = useState([]);
   const pendingRef = useRef([]);
   pendingRef.current = pendingImages;
 
@@ -389,8 +485,15 @@ export function AdminPage() {
               setBookingsReady(true);
             }
           });
-        setForm(savedForm(data));
-        setClinicDrafts(draftsFromOrganization(data));
+        const baseForm = savedForm(data);
+        const stash = readClinicStash(slug);
+        setForm(formFromStash(baseForm, stash?.form));
+        setClinicDrafts(
+          Array.isArray(stash?.clinics)
+            ? stash.clinics.map(cleanDraft).filter(Boolean).slice(0, 4)
+            : draftsFromOrganization(data),
+        );
+        if (stash?.imagesPending) setImageError(copyRef.current.photosNeedAgain);
       })
       .catch((caught) => {
         if (!cancelled && caught.code === "not_found") setMissing(true);
@@ -602,6 +705,12 @@ export function AdminPage() {
       setRemovedIds([]);
       setPendingImages([]);
       setSaveNotice(copy.saved);
+      setRemovedClinics([]);
+      try {
+        sessionStorage.removeItem(draftKey(slug));
+      } catch {
+        // Private browsing can block storage.
+      }
     } catch (caught) {
       if (latest) setOrganization(latest);
       setRemovedIds(removedLeft);
@@ -627,6 +736,22 @@ export function AdminPage() {
   }
 
   const paths = businessPaths(slug);
+
+  function leaveForGoogle() {
+    try {
+      sessionStorage.setItem(
+        draftKey(slug),
+        JSON.stringify({
+          form,
+          clinics: clinicDrafts,
+          imagesPending: pendingImages.length > 0,
+        }),
+      );
+    } catch {
+      // Private browsing can block storage. Google still opens.
+    }
+    window.location.assign(`/api/v1/organizations/${slug}/google/start`);
+  }
 
   function onUnlock(event) {
     event.preventDefault();
@@ -743,33 +868,6 @@ export function AdminPage() {
             rows={3}
           />
           <h2 className={styles.sectionTitle}>{copy.whereLabel}</h2>
-          {clinicDrafts.length < 4 ? (
-            <button
-              className={`${home.submit} ${styles.addClinic}`}
-              type="button"
-              onClick={() =>
-                setClinicDrafts((current) => [
-                  ...current,
-                  {
-                    id: crypto.randomUUID(),
-                    name: "",
-                    postalCode: "",
-                    neighborhood: "",
-                    calendarId: "",
-                    googleAccountId: "",
-                    placeState: "",
-                    placeMunicipality: "",
-                    placeCity: "",
-                    calendarTouched: true,
-                  },
-                ])
-              }
-            >
-              {copy.addClinic}
-            </button>
-          ) : (
-            <p className={styles.help}>{copy.tooManyClinics}</p>
-          )}
           <p className={styles.help}>{copy.clinicsHelp}</p>
           {(organization.clinics ?? []).length === 0 ? (
             <p className={styles.help}>{copy.calendarAfterClinic}</p>
@@ -789,17 +887,82 @@ export function AdminPage() {
               copy={copy}
               googleStatus={organization.googleCalendar?.status}
               showAccount={(organization.googleCalendar?.maxAccounts ?? 1) > 1}
-              connectHref={`/api/v1/organizations/${slug}/google/start`}
+              nameTaken={
+                Boolean(draft.neighborhood) &&
+                clinicDrafts.some(
+                  (other) => other.id !== draft.id && clinicLabel(other) === clinicLabel(draft) && clinicLabel(other),
+                )
+              }
+              autoFocus={draft.id === focusClinicId}
+              isNew={!(organization.clinics ?? []).some((clinic) => clinic.id === draft.id)}
+              onConnect={leaveForGoogle}
               onChange={(patch) =>
                 setClinicDrafts((current) =>
                   current.map((item) => (item.id === draft.id ? { ...item, ...patch } : item)),
                 )
               }
-              onRemove={() =>
-                setClinicDrafts((current) => current.filter((item) => item.id !== draft.id))
-              }
+              onRemove={() => {
+                const kept =
+                  (organization.clinics ?? []).some((clinic) => clinic.id === draft.id) ||
+                  draft.postalCode ||
+                  draft.name ||
+                  draft.neighborhood;
+                if (kept) {
+                  setRemovedClinics((current) => [
+                    ...current.filter((item) => item.id !== draft.id),
+                    draft,
+                  ]);
+                }
+                setClinicDrafts((current) => current.filter((item) => item.id !== draft.id));
+              }}
             />
           ))}
+          {removedClinics.map((draft) => (
+            <p className={styles.help} key={draft.id}>
+              {draft.name || draft.neighborhood || copy.clinicNew}. {copy.clinicRemovedPending}{" "}
+              <button
+                className={home.language}
+                type="button"
+                onClick={() => {
+                  setRemovedClinics((current) => current.filter((item) => item.id !== draft.id));
+                  setClinicDrafts((current) =>
+                    current.some((item) => item.id === draft.id) ? current : [...current, draft],
+                  );
+                }}
+              >
+                {copy.clinicUndo}
+              </button>
+            </p>
+          ))}
+          {clinicDrafts.length < 4 ? (
+            <button
+              className={`${home.submit} ${styles.addClinic}`}
+              type="button"
+              onClick={() => {
+                const id = crypto.randomUUID();
+                setFocusClinicId(id);
+                setClinicDrafts((current) => [
+                  ...current,
+                  {
+                    id,
+                    name: "",
+                    postalCode: "",
+                    neighborhood: "",
+                    calendarId: "",
+                    googleAccountId: "",
+                    placeState: "",
+                    placeMunicipality: "",
+                    placeCity: "",
+                    calendarTouched: true,
+                  },
+                ]);
+              }}
+            >
+              {copy.addClinic}
+            </button>
+          ) : (
+            <p className={styles.help}>{copy.tooManyClinics}</p>
+          )}
           <h2 className={styles.sectionTitle}>{copy.color}</h2>
           <div className={styles.row}>
             <input
@@ -877,11 +1040,13 @@ export function AdminPage() {
               setBookings(payload.bookings);
             }}
           />
-          {hasUnsavedChanges(form, organization, imagesChanged) ||
-          clinicSignature(effectiveDrafts(clinicDrafts, googleChoices)) !==
-            clinicSignature(draftsFromOrganization(organization, googleChoices)) ? (
-            <p className={styles.help}>{copy.previewDraft}</p>
-          ) : null}
+          <p className={styles.help} aria-live="polite">
+            {hasUnsavedChanges(form, organization, imagesChanged) ||
+            clinicSignature(effectiveDrafts(clinicDrafts, googleChoices)) !==
+              clinicSignature(draftsFromOrganization(organization, googleChoices))
+              ? copy.previewDraft
+              : "\u00a0"}
+          </p>
           <button
             className={`${home.submit} ${styles.saveButton}`}
             type="submit"
@@ -1022,9 +1187,9 @@ export function AdminPage() {
               ))}
               {(organization.googleCalendar.maxAccounts ?? 1) >
               (organization.googleCalendar.accounts ?? []).length ? (
-                <a className={home.submit} href={`/api/v1/organizations/${slug}/google/start`}>
+                <button className={home.submit} type="button" onClick={leaveForGoogle}>
                   {copy.googleAdd}
-                </a>
+                </button>
               ) : null}
               {googleError ? (
                 <p className={styles.notice} role="alert">
