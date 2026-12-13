@@ -164,3 +164,51 @@ test("connecting Google selects Agenda tu cita and a visit is created and delete
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("google start hands the admin a sign-in address only after the password", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "agendar-google-auth-"));
+  const google = googleDouble();
+  const app = createApp({
+    config: {
+      databaseUrl: null,
+      dataDir: directory,
+      publicOrigin: "http://127.0.0.1:5173",
+      requireAdmin: true,
+      adminToken: "test-token",
+    },
+    logger: { info() {}, warn() {}, error() {} },
+    google,
+    postalCatalog: createPostalCatalog(null, {}),
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const created = await fetch(`${base}/api/v1/organizations`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer test-token",
+      },
+      body: JSON.stringify({ name: "Consultorio Cerrado" }),
+    });
+    const organization = await created.json();
+    const start = `${base}/api/v1/organizations/${organization.slug}/google/start`;
+    const blocked = await fetch(start, { headers: { accept: "application/json" } });
+    assert.equal(blocked.status, 401);
+    assert.equal((await blocked.json()).code, "admin_required");
+
+    const opened = await fetch(start, {
+      headers: { accept: "application/json", authorization: "Bearer test-token" },
+    });
+    assert.equal(opened.status, 200);
+    assert.equal(
+      (await opened.json()).url,
+      "https://accounts.google.com/o/oauth2/v2/auth?state=state-1",
+    );
+  } finally {
+    server.close();
+    await once(server, "close");
+    await rm(directory, { recursive: true, force: true });
+  }
+});

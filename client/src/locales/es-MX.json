@@ -59,6 +59,7 @@
   "googleAdd": "Agregar otra cuenta de Google",
   "googleAccountLimit": "Esta página ya conectó todas las cuentas de Google permitidas.",
   "googleDenied": "Google no autorizó el acceso.",
+  "googleStartFailed": "No se pudo abrir Google. Entra de nuevo en administración e inténtalo otra vez.",
   "googlePartial": "Google está conectado, pero una cita no se pudo copiar.",
   "googleReadOnly": "Solo lectura",
   "googleNotConnected": "Google Calendar todavía no está conectado.",

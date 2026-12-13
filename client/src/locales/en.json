@@ -59,6 +59,7 @@
   "googleAdd": "Add another Google account",
   "googleAccountLimit": "This page already connected every Google account it is allowed.",
   "googleDenied": "Google did not allow access.",
+  "googleStartFailed": "Google could not be opened. Sign in to the admin page and try again.",
   "googlePartial": "Google is connected, but one visit could not be copied.",
   "googleReadOnly": "Read only",
   "googleNotConnected": "Google Calendar is not connected yet.",

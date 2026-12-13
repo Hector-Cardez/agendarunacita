@@ -737,7 +737,7 @@ export function AdminPage() {
 
   const paths = businessPaths(slug);
 
-  function leaveForGoogle() {
+  async function leaveForGoogle() {
     try {
       sessionStorage.setItem(
         draftKey(slug),
@@ -750,7 +750,19 @@ export function AdminPage() {
     } catch {
       // Private browsing can block storage. Google still opens.
     }
-    window.location.assign(`/api/v1/organizations/${slug}/google/start`);
+    try {
+      const started = await api(`/api/v1/organizations/${slug}/google/start`, {
+        headers: { accept: "application/json" },
+      });
+      if (!started?.url?.startsWith("https://accounts.google.com/")) {
+        setGoogleError(copy.googleStartFailed);
+        return;
+      }
+      window.location.assign(started.url);
+    } catch (caught) {
+      if (caught.code === "admin_required") setLocked(true);
+      setGoogleError(copy.googleStartFailed);
+    }
   }
 
   function onUnlock(event) {

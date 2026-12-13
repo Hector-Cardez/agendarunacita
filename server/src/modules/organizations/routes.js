@@ -293,7 +293,12 @@ export function mountOrganizations(
     if (!current) throw httpError(404, "not_found", "Not Found");
     const state = google.newState();
     google.rememberState(state, req.params.slug);
-    res.redirect(google.authorizationUrl(state));
+    const url = google.authorizationUrl(state);
+    if (String(req.headers.accept ?? "").includes("application/json")) {
+      res.json({ url });
+      return;
+    }
+    res.redirect(url);
   });
 
   router.get("/:slug/google/calendars", async (req, res) => {
