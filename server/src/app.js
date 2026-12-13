@@ -5,6 +5,7 @@ import { healthLivePath, healthReadyPath } from "@agendarunacita/contracts";
 import { errorHandler, httpError, notFound } from "./http/errors.js";
 import { createGoogleCalendar } from "./modules/organizations/google.js";
 import { mountOrganizations } from "./modules/organizations/routes.js";
+import { mountSales } from "./modules/sales/routes.js";
 import { createOrganizationStore } from "./modules/organizations/store.js";
 import { createPostalCatalog } from "./modules/postal/catalog.js";
 
@@ -19,7 +20,7 @@ function mountClient(app, clientDist) {
   });
 }
 
-export function createApp({ config, logger, store, readCalendar, google, postalCatalog, clientDist }) {
+export function createApp({ config, logger, store, google, postalCatalog, clientDist }) {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
@@ -84,12 +85,17 @@ export function createApp({ config, logger, store, readCalendar, google, postalC
 
   mountOrganizations(app, {
     organizations,
-    readCalendar,
     google: google ?? createGoogleCalendar(config),
     postal,
     publicOrigin: config.publicOrigin || "http://127.0.0.1:5173",
     adminToken: config.adminToken ?? "",
     requireAdmin: config.requireAdmin === true,
+  });
+
+  mountSales(app, {
+    organizations,
+    salesToken: config.salesToken ?? "",
+    adminToken: config.adminToken ?? "",
   });
 
   if (clientDist) mountClient(app, clientDist);

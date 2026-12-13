@@ -50,6 +50,7 @@ function clinicSignature(drafts) {
       postalCode: draft.postalCode ?? "",
       neighborhood: draft.neighborhood ?? "",
       calendarId: draft.calendarId ?? "",
+      googleAccountId: draft.googleAccountId ?? "",
     })),
   );
 }
@@ -61,6 +62,7 @@ function draftsFromOrganization(organization, calendars = []) {
     postalCode: clinic.postalCode ?? "",
     neighborhood: clinic.neighborhood ?? "",
     calendarId: calendars.find((item) => item.clinicId === clinic.id)?.id ?? "",
+    googleAccountId: calendars.find((item) => item.clinicId === clinic.id)?.googleAccountId ?? "",
     placeState: clinic.state ?? "",
     placeMunicipality: clinic.municipality ?? "",
     placeCity: clinic.city ?? "",
@@ -72,7 +74,9 @@ function effectiveDrafts(drafts, calendars) {
   return drafts.map((draft) => {
     if (draft.calendarId || draft.calendarTouched) return draft;
     const match = calendars.find((item) => item.clinicId === draft.id);
-    return match ? { ...draft, calendarId: match.id } : draft;
+    return match
+      ? { ...draft, calendarId: match.id, googleAccountId: match.googleAccountId ?? "" }
+      : draft;
   });
 }
 
@@ -91,7 +95,17 @@ function previewClinics(drafts) {
     }));
 }
 
-function ClinicEditor({ draft, calendars, takenIds, copy, onChange, onRemove, showCalendar }) {
+function ClinicEditor({
+  draft,
+  calendars,
+  takenIds,
+  copy,
+  onChange,
+  onRemove,
+  googleStatus,
+  connectHref,
+  showAccount,
+}) {
   const [choices, setChoices] = useState([]);
   const [status, setStatus] = useState("");
 
@@ -211,7 +225,7 @@ function ClinicEditor({ draft, calendars, takenIds, copy, onChange, onRemove, sh
         onChange={(event) => onChange({ name: event.target.value })}
       />
       <p className={styles.help}>{copy.clinicNameHint}</p>
-      {showCalendar && options.length > 0 ? (
+      {options.length > 0 ? (
         <>
           <label className={home.label} htmlFor={`clinic-calendar-${draft.id}`}>
             {copy.clinicCalendar}
@@ -220,19 +234,40 @@ function ClinicEditor({ draft, calendars, takenIds, copy, onChange, onRemove, sh
             id={`clinic-calendar-${draft.id}`}
             className={home.input}
             value={draft.calendarId}
-            onChange={(event) => onChange({ calendarId: event.target.value, calendarTouched: true })}
+            onChange={(event) => {
+              const calendar = options.find((item) => item.id === event.target.value);
+              onChange({
+                calendarId: event.target.value,
+                googleAccountId: calendar?.googleAccountId ?? "",
+                calendarTouched: true,
+              });
+            }}
           >
             <option value="">{copy.clinicCalendarNone}</option>
             {options.map((calendar) => (
-              <option key={calendar.id} value={calendar.id}>
-                {calendar.name}
+              <option key={`${calendar.googleAccountId ?? ""}-${calendar.id}`} value={calendar.id}>
+                {showAccount && calendar.account ? `${calendar.account} · ${calendar.name}` : calendar.name}
               </option>
             ))}
           </select>
+          <p className={styles.help}>{copy.clinicCalendarHint}</p>
         </>
-      ) : showCalendar ? (
-        <p className={styles.help}>{copy.clinicCalendarLater}</p>
-      ) : null}
+      ) : googleStatus === "not_connected" ? (
+        <>
+          <p className={styles.placeReady}>{copy.clinicCalendar}</p>
+          <p className={styles.help}>{copy.clinicCalendarConnect}</p>
+          <a className={home.submit} href={connectHref}>
+            {copy.googleConnect}
+          </a>
+        </>
+      ) : (
+        <>
+          <p className={styles.placeReady}>{copy.clinicCalendar}</p>
+          <p className={styles.help}>
+            {googleStatus === "not_configured" ? copy.googleMissing : copy.clinicCalendarLater}
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -300,22 +335,16 @@ export function AdminPage() {
   const [createName, setCreateName] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [calendarUrl, setCalendarUrl] = useState("");
-  const [calendarNotice, setCalendarNotice] = useState("");
-  const [calendarError, setCalendarError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
   const [saveError, setSaveError] = useState("");
-  const [readingCalendar, setReadingCalendar] = useState(false);
   const [bookings, setBookings] = useState([]);
   const [bookingsReady, setBookingsReady] = useState(false);
   const [removedIds, setRemovedIds] = useState([]);
   const [pendingImages, setPendingImages] = useState([]);
   const [imageError, setImageError] = useState("");
   const [googleChoices, setGoogleChoices] = useState([]);
-  const [googlePick, setGooglePick] = useState([]);
   const [googleError, setGoogleError] = useState("");
-  const [savingGoogle, setSavingGoogle] = useState(false);
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [clinicDrafts, setClinicDrafts] = useState([]);
   const [locked, setLocked] = useState(false);
@@ -376,7 +405,8 @@ export function AdminPage() {
   useEffect(() => {
     if (searchParams.get("google") === "denied") setGoogleError(copy.googleDenied);
     if (searchParams.get("google") === "partial") setGoogleError(copy.googlePartial);
-  }, [searchParams, copy.googleDenied, copy.googlePartial]);
+    if (searchParams.get("google") === "limit") setGoogleError(copy.googleAccountLimit);
+  }, [searchParams, copy.googleDenied, copy.googlePartial, copy.googleAccountLimit]);
 
   useEffect(() => {
     if (organization?.googleCalendar?.status !== "connected") return undefined;
@@ -385,12 +415,13 @@ export function AdminPage() {
       .then((data) => {
         if (cancelled) return;
         setGoogleChoices(data.calendars);
-        setGooglePick(data.calendars.filter((calendar) => calendar.selected).map((calendar) => calendar.id));
         setClinicDrafts((current) =>
           current.map((draft) => {
             if (draft.calendarTouched || draft.calendarId) return draft;
             const match = data.calendars.find((item) => item.clinicId === draft.id);
-            return match ? { ...draft, calendarId: match.id } : draft;
+            return match
+              ? { ...draft, calendarId: match.id, googleAccountId: match.googleAccountId ?? "" }
+              : draft;
           }),
         );
       })
@@ -539,6 +570,7 @@ export function AdminPage() {
               postalCode: draft.postalCode,
               neighborhood: draft.neighborhood,
               calendarId: draft.calendarId || null,
+              googleAccountId: draft.googleAccountId || null,
             })),
           }),
         });
@@ -563,6 +595,7 @@ export function AdminPage() {
         draftsFromOrganization(saved, googleChoices).map((draft, index) => ({
           ...draft,
           calendarId: draft.calendarId || readyClinics[index]?.calendarId || "",
+          googleAccountId: draft.googleAccountId || readyClinics[index]?.googleAccountId || "",
           calendarTouched: true,
         })),
       );
@@ -591,44 +624,6 @@ export function AdminPage() {
     } finally {
       setSaving(false);
     }
-  }
-
-  async function onCalendarLink(event) {
-    event.preventDefault();
-    setCalendarError("");
-    setCalendarNotice("");
-    setReadingCalendar(true);
-    try {
-      const saved = await api(`/api/v1/organizations/${slug}/calendar-feed`, {
-        method: "POST",
-        body: JSON.stringify({ url: calendarUrl }),
-      });
-      setOrganization(saved);
-      setCalendarUrl("");
-      const newest = [...(saved.calendarFeeds ?? [])].sort((left, right) =>
-        String(right.checkedAt).localeCompare(String(left.checkedAt)),
-      )[0];
-      setCalendarNotice(newest?.events?.length > 0 ? copy.calendarReadDone : copy.calendarEmpty);
-    } catch (caught) {
-      const codes = {
-        invalid_calendar_link: copy.invalidCalendarLink,
-        calendar_unreachable: copy.calendarUnreachable,
-        calendar_private_address: copy.calendarPrivate,
-        calendar_not_public: copy.calendarNotPublic,
-        too_many_calendars: copy.tooManyCalendars,
-      };
-      setCalendarError(codes[caught.code] || copy.saveFailed);
-    } finally {
-      setReadingCalendar(false);
-    }
-  }
-
-  async function onCalendarRemove(feedId) {
-    setCalendarError("");
-    setCalendarNotice("");
-    setOrganization(
-      await api(`/api/v1/organizations/${slug}/calendar-feed/${feedId}`, { method: "DELETE" }),
-    );
   }
 
   const paths = businessPaths(slug);
@@ -761,6 +756,7 @@ export function AdminPage() {
                     postalCode: "",
                     neighborhood: "",
                     calendarId: "",
+                    googleAccountId: "",
                     placeState: "",
                     placeMunicipality: "",
                     placeCity: "",
@@ -791,7 +787,9 @@ export function AdminPage() {
                 )
               }
               copy={copy}
-              showCalendar={(organization.clinics ?? []).some((clinic) => clinic.id === draft.id)}
+              googleStatus={organization.googleCalendar?.status}
+              showAccount={(organization.googleCalendar?.maxAccounts ?? 1) > 1}
+              connectHref={`/api/v1/organizations/${slug}/google/start`}
               onChange={(patch) =>
                 setClinicDrafts((current) =>
                   current.map((item) => (item.id === draft.id ? { ...item, ...patch } : item)),
@@ -980,93 +978,59 @@ export function AdminPage() {
         </section>
       ) : null}
 
-      {organization && (organization.clinics ?? []).length > 0 ? (
+      {organization && ((organization.clinics ?? []).length > 0 || clinicDrafts.length > 0) ? (
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>{copy.googleTitle}</h2>
           {organization.googleCalendar?.status === "not_configured" ? (
             <p className={styles.help}>{copy.googleMissing}</p>
           ) : null}
           {organization.googleCalendar?.status === "not_connected" ? (
-            <a className={home.submit} href={`/api/v1/organizations/${slug}/google/start`}>
-              {copy.googleConnect}
-            </a>
+            <p className={styles.help}>{copy.clinicCalendarConnect}</p>
           ) : null}
           {organization.googleCalendar?.status === "connected" ? (
             <>
-              <p className={styles.help}>
-                {organization.googleCalendar.account
-                  ? `${organization.googleCalendar.account} · `
-                  : ""}
-                {copy.googleHelp}
-              </p>
-              {googleChoices.map((calendar) => (
-                <label className={home.label} key={calendar.id}>
-                  <input
-                    type="checkbox"
-                    checked={googlePick.includes(calendar.id)}
-                    disabled={calendar.accessRole !== "owner" || savingGoogle}
-                    onChange={() => {
-                      setGoogleError("");
-                      setGooglePick((current) => {
-                        if (current.includes(calendar.id)) {
-                          return current.filter((id) => id !== calendar.id);
-                        }
-                        if (current.length >= 3) return current;
-                        return [...current, calendar.id];
-                      });
+              <p className={styles.help}>{copy.googleHelp}</p>
+              {(organization.googleCalendar.accounts ?? []).map((account) => (
+                <p className={styles.help} key={account.id}>
+                  {account.account}{" "}
+                  <button
+                    className={home.language}
+                    type="button"
+                    onClick={async () => {
+                      const several = (organization.googleCalendar.accounts ?? []).length > 1;
+                      setOrganization(
+                        await api(
+                          `/api/v1/organizations/${slug}/google${several ? `?accountId=${account.id}` : ""}`,
+                          { method: "DELETE" },
+                        ),
+                      );
+                      setGoogleChoices((current) =>
+                        current.filter((calendar) => calendar.googleAccountId !== account.id),
+                      );
+                      setClinicDrafts((current) =>
+                        current.map((draft) =>
+                          !several || draft.googleAccountId === account.id
+                            ? { ...draft, calendarId: "", googleAccountId: "", calendarTouched: true }
+                            : draft,
+                        ),
+                      );
                     }}
-                  />{" "}
-                  {calendar.name}
-                  {calendar.accessRole !== "owner" ? ` · ${copy.googleReadOnly}` : ""}
-                </label>
+                  >
+                    {copy.googleDisconnect}
+                  </button>
+                </p>
               ))}
+              {(organization.googleCalendar.maxAccounts ?? 1) >
+              (organization.googleCalendar.accounts ?? []).length ? (
+                <a className={home.submit} href={`/api/v1/organizations/${slug}/google/start`}>
+                  {copy.googleAdd}
+                </a>
+              ) : null}
               {googleError ? (
                 <p className={styles.notice} role="alert">
                   {googleError}
                 </p>
               ) : null}
-              <div className={styles.row}>
-                <button
-                  className={home.submit}
-                  type="button"
-                  disabled={savingGoogle}
-                  onClick={async () => {
-                    setSavingGoogle(true);
-                    setGoogleError("");
-                    try {
-                      setOrganization(
-                        await api(`/api/v1/organizations/${slug}/google/calendars`, {
-                          method: "PUT",
-                          body: JSON.stringify({ ids: googlePick }),
-                        }),
-                      );
-                    } catch (caught) {
-                      setGoogleError(
-                        caught.code === "google_calendar_forbidden"
-                          ? copy.googleReadOnly
-                          : copy.googlePartial,
-                      );
-                    } finally {
-                      setSavingGoogle(false);
-                    }
-                  }}
-                >
-                  {copy.googleUse}
-                </button>
-                <button
-                  className={home.language}
-                  type="button"
-                  onClick={async () => {
-                    setOrganization(
-                      await api(`/api/v1/organizations/${slug}/google`, { method: "DELETE" }),
-                    );
-                    setGoogleChoices([]);
-                    setGooglePick([]);
-                  }}
-                >
-                  {copy.googleDisconnect}
-                </button>
-              </div>
             </>
           ) : null}
           {organization.googleCalendar?.status !== "connected" && googleError ? (
@@ -1074,83 +1038,6 @@ export function AdminPage() {
               {googleError}
             </p>
           ) : null}
-        </section>
-      ) : null}
-
-      {organization && (organization.clinics ?? []).length > 0 ? (
-        <section className={styles.section}>
-          <h2 className={styles.sectionTitle}>{copy.calendars}</h2>
-          <ol className={styles.steps}>
-            <li>{copy.calendarStep1}</li>
-            <li>{copy.calendarStep2}</li>
-            <li>{copy.calendarStep3}</li>
-          </ol>
-          <p className={styles.help}>{copy.calendarWrite}</p>
-          <p className={styles.help}>
-            {copy.calendarCount.replace("{count}", String(organization.calendarFeeds?.length ?? 0))}
-          </p>
-          <ul className={styles.events}>
-            {(organization.calendarFeeds ?? []).map((feed) => (
-              <li className={styles.event} key={feed.id}>
-                <strong>{feed.name}</strong>
-                <div>{feed.account && feed.account !== feed.name ? feed.account : feed.host}</div>
-                <button
-                  className={home.language}
-                  type="button"
-                  onClick={() => onCalendarRemove(feed.id)}
-                >
-                  {copy.calendarRemove}
-                </button>
-                {feed.events.length === 0 ? <p className={styles.help}>{copy.calendarEmpty}</p> : null}
-                {feed.events.length > 0 ? (
-                  <ul className={styles.events}>
-                    {feed.events.map((event) => (
-                      <li key={`${feed.id}-${event.start}-${event.summary}`}>
-                        <strong>{event.summary}</strong>
-                        {event.busy === false ? ` · ${copy.doesNotBlock}` : null}
-                        <div>{formatInterval(event.start, event.end, locale, event.allDay)}</div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-          {(organization.calendarFeeds?.length ?? 0) < 3 ? (
-            <form onSubmit={onCalendarLink}>
-              <label className={home.label} htmlFor="calendar-url">
-                {copy.calendarLinkLabel}
-              </label>
-              <input
-                id="calendar-url"
-                className={home.input}
-                type="text"
-                inputMode="url"
-                autoComplete="off"
-                spellCheck="false"
-                placeholder="https://"
-                value={calendarUrl}
-                onChange={(event) => setCalendarUrl(event.target.value)}
-                required
-              />
-              {calendarError ? (
-                <p className={styles.notice} role="alert">
-                  {calendarError}
-                </p>
-              ) : null}
-              {calendarNotice ? (
-                <p className={styles.status} role="status">
-                  {calendarNotice}
-                </p>
-              ) : null}
-              <button className={home.submit} type="submit" disabled={readingCalendar}>
-                {readingCalendar ? copy.calendarReading : copy.calendarRead}
-              </button>
-            </form>
-          ) : (
-            <p className={styles.help}>{copy.calendarLimit}</p>
-          )}
-          <p className={styles.help}>{copy.calendarNames}</p>
         </section>
       ) : null}
     </div>

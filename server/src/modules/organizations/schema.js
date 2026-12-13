@@ -30,12 +30,6 @@ export const calendarSchema = z
   })
   .strict();
 
-export const calendarFeedSchema = z
-  .object({
-    url: z.string().trim().min(12).max(2000),
-  })
-  .strict();
-
 export const googleCalendarsSchema = z
   .object({
     ids: z.array(z.string().trim().min(3).max(300)).max(3),
@@ -62,6 +56,7 @@ export const clinicsSchema = z
             postalCode: z.string().regex(/^\d{5}$/),
             neighborhood: z.string().trim().min(1).max(100),
             calendarId: z.string().trim().min(3).max(300).nullable().optional(),
+            googleAccountId: z.string().uuid().nullable().optional(),
           })
           .strict(),
       )

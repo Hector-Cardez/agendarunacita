@@ -3,12 +3,10 @@ import { Router } from "express";
 import { formatPlace } from "@agendarunacita/contracts";
 import { httpError } from "../../http/errors.js";
 import { dayWindow, describeSlots, slotsForDate } from "./availability.js";
-import { loadCalendarLink, normalizeCalendarUrl } from "./calendar.js";
 import { preferredCalendars } from "./google.js";
 import { normalizeUpload } from "./images.js";
 import {
   bookingSchema,
-  calendarFeedSchema,
   calendarSchema,
   googleCalendarsSchema,
   clinicsSchema,
@@ -18,7 +16,6 @@ import {
   patchSchema,
   readImageUpload,
 } from "./schema.js";
-import { listCalendarFeeds } from "./store.js";
 
 const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,26 +28,6 @@ function toImageBuffer(value) {
   }
   if (typeof value === "string") return Buffer.from(value, "base64");
   return Buffer.from(value);
-}
-
-function calendarViews(organization) {
-  const now = Date.now();
-  const until = now + 30 * 24 * 60 * 60 * 1000;
-  return listCalendarFeeds(organization).map((feed) => {
-    const events = (feed.events ?? [])
-      .filter((event) => Date.parse(event.end) > now && Date.parse(event.start) < until)
-      .sort((left, right) => left.start.localeCompare(right.start))
-      .slice(0, 12);
-    return {
-      id: feed.id,
-      name: feed.name || feed.host,
-      account: feed.account || null,
-      host: feed.host,
-      status: "connected",
-      checkedAt: feed.checkedAt,
-      events,
-    };
-  });
 }
 
 function publicProfile(organization) {
@@ -73,8 +50,32 @@ function publicProfile(organization) {
   };
 }
 
+function accountsOf(organization) {
+  return organization.googleAccounts ?? [];
+}
+
+function accountFor(organization, { calendarId, googleAccountId } = {}) {
+  const accounts = accountsOf(organization);
+  if (googleAccountId) {
+    const chosen = accounts.find((item) => item.id === googleAccountId);
+    if (chosen) return chosen;
+  }
+  if (calendarId) {
+    const named = accounts.find((item) =>
+      (item.calendars ?? []).some((calendar) => calendar.id === calendarId),
+    );
+    if (named) return named;
+  }
+  if (accounts.length === 1) return accounts[0];
+  return null;
+}
+
 function toPublic(organization, googleConfigured) {
-  const connected = Boolean(organization.google?.refreshToken);
+  const accounts = accountsOf(organization).map((item) => ({
+    id: item.id,
+    account: item.account ?? null,
+  }));
+  const connected = accounts.length > 0;
   return {
     slug: organization.slug,
     name: organization.name,
@@ -103,13 +104,16 @@ function toPublic(organization, googleConfigured) {
     googleCalendar: connected
       ? {
           status: "connected",
-          account: organization.google.account ?? null,
+          account: accounts[0].account,
+          accounts,
+          maxAccounts: organization.maxGoogleAccounts ?? 1,
         }
       : {
           status: googleConfigured ? "not_connected" : "not_configured",
           account: null,
+          accounts: [],
+          maxAccounts: organization.maxGoogleAccounts ?? 1,
         },
-    calendarFeeds: calendarViews(organization),
     automations: {
       emailConfirmation: organization.automations.emailConfirmation,
       emailReminder: organization.automations.emailReminder,
@@ -134,25 +138,14 @@ function publicBookings(organization) {
 }
 
 async function publishBooking(google, organization, booking) {
-  let selected = organization.google?.calendars ?? [];
-  if (booking.clinicId) {
-    const clinic = (organization.clinics ?? []).find((item) => item.id === booking.clinicId);
-    selected = clinic?.calendarId ? [{ id: clinic.calendarId }] : [];
-  }
-  if (!google?.configured || !organization.google?.refreshToken || selected.length === 0) return [];
-  const created = [];
-  try {
-    for (const calendar of selected) {
-      const event = await google.createEvent(organization.google.refreshToken, calendar.id, booking);
-      created.push({ calendarId: calendar.id, eventId: event.id });
-    }
-    return created;
-  } catch (error) {
-    for (const link of created) {
-      await google.deleteEvent(organization.google.refreshToken, link.calendarId, link.eventId);
-    }
-    throw error;
-  }
+  const clinic = (organization.clinics ?? []).find((item) => item.id === booking.clinicId);
+  const calendarId = clinic?.calendarId ?? null;
+  const account = calendarId
+    ? accountFor(organization, { calendarId, googleAccountId: clinic?.googleAccountId })
+    : null;
+  if (!google?.configured || !account?.refreshToken || !calendarId) return [];
+  const event = await google.createEvent(account.refreshToken, calendarId, booking);
+  return [{ calendarId, eventId: event.id, googleAccountId: account.id }];
 }
 
 function tokenMatches(expected, presented) {
@@ -174,7 +167,6 @@ export function mountOrganizations(
   app,
   {
     organizations,
-    readCalendar = loadCalendarLink,
     google,
     postal,
     publicOrigin = "http://127.0.0.1:5173",
@@ -210,7 +202,7 @@ export function mountOrganizations(
     try {
       const refreshToken = await google.exchangeCode(String(req.query.code));
       const listed = await google.listCalendars(refreshToken);
-      await organizations().setGoogleConnection(slug, {
+      await organizations().connectGoogleAccount(slug, {
         refreshToken,
         account: google.accountFrom(listed),
         calendars: preferredCalendars(listed),
@@ -225,10 +217,14 @@ export function mountOrganizations(
         }
       }
       res.redirect(adminPath);
-    } catch {
+    } catch (error) {
+      if (error?.code === "google_account_limit") {
+        res.redirect(`${adminPath}?google=limit`);
+        return;
+      }
       const connected = await organizations().findBySlug(slug);
       res.redirect(
-        connected?.google?.refreshToken ? `${adminPath}?google=partial` : `${adminPath}?google=denied`,
+        accountsOf(connected ?? {}).length > 0 ? `${adminPath}?google=partial` : `${adminPath}?google=denied`,
       );
     }
   });
@@ -303,34 +299,46 @@ export function mountOrganizations(
   router.get("/:slug/google/calendars", async (req, res) => {
     const current = await organizations().findBySlug(req.params.slug);
     if (!current) throw httpError(404, "not_found", "Not Found");
-    if (!current.google?.refreshToken) {
+    const accounts = accountsOf(current);
+    if (accounts.length === 0) {
       throw httpError(409, "google_not_connected", "Google Calendar is not connected.");
     }
-    const listed = await google.listCalendars(current.google.refreshToken);
-    const selected = new Set((current.google.calendars ?? []).map((calendar) => calendar.id));
     const clinicByCalendar = new Map(
       (current.clinics ?? [])
         .filter((clinic) => clinic.calendarId)
         .map((clinic) => [clinic.calendarId, clinic.id]),
     );
-    res.json({
-      calendars: listed.map((calendar) => ({
-        id: calendar.id,
-        name: calendar.name,
-        accessRole: calendar.accessRole,
-        selected: selected.has(calendar.id),
-        clinicId: clinicByCalendar.get(calendar.id) ?? null,
-      })),
-    });
+    const calendars = [];
+    for (const account of accounts) {
+      const listed = await google.listCalendars(account.refreshToken);
+      const selected = new Set((account.calendars ?? []).map((calendar) => calendar.id));
+      for (const calendar of listed) {
+        calendars.push({
+          id: calendar.id,
+          name: calendar.name,
+          accessRole: calendar.accessRole,
+          selected: selected.has(calendar.id),
+          clinicId: clinicByCalendar.get(calendar.id) ?? null,
+          googleAccountId: account.id,
+          account: account.account ?? null,
+        });
+      }
+    }
+    res.json({ calendars });
   });
 
   router.put("/:slug/google/calendars", async (req, res) => {
     const { ids } = parse(googleCalendarsSchema, req.body);
     const current = await organizations().findBySlug(req.params.slug);
-    if (!current?.google?.refreshToken) {
+    const accounts = accountsOf(current ?? {});
+    if (accounts.length === 0) {
       throw httpError(409, "google_not_connected", "Google Calendar is not connected.");
     }
-    const listed = await google.listCalendars(current.google.refreshToken);
+    const listed = [];
+    for (const account of accounts) {
+      const page = await google.listCalendars(account.refreshToken);
+      for (const calendar of page) listed.push({ ...calendar, googleAccountId: account.id });
+    }
     const chosen = ids.map((id) => listed.find((calendar) => calendar.id === id));
     if (chosen.some((calendar) => !calendar)) {
       throw httpError(422, "invalid_calendar", "Choose a calendar from this Google account.");
@@ -338,14 +346,25 @@ export function mountOrganizations(
     if (chosen.some((calendar) => calendar.accessRole !== "owner")) {
       throw httpError(403, "google_calendar_forbidden", "This Google account does not own that calendar.");
     }
-    const organization = await organizations().setGoogleConnection(req.params.slug, {
-      ...current.google,
+    const accountIds = new Set(chosen.map((calendar) => calendar.googleAccountId));
+    if (accountIds.size !== 1) {
+      throw httpError(422, "invalid_calendar", "Choose calendars from one Google account.");
+    }
+    const account = accounts.find((item) => item.id === chosen[0].googleAccountId);
+    const organization = await organizations().connectGoogleAccount(req.params.slug, {
+      refreshToken: account.refreshToken,
+      account: account.account,
       calendars: chosen.map((calendar) => ({ id: calendar.id, name: calendar.name })),
     });
     for (const booking of organization.bookings ?? []) {
       if (booking.googleEvents?.length) {
         for (const link of booking.googleEvents) {
-          await google.updateEvent(organization.google.refreshToken, link.calendarId, link.eventId, booking);
+          const owner = accountFor(organization, {
+            calendarId: link.calendarId,
+            googleAccountId: link.googleAccountId,
+          });
+          if (!owner) continue;
+          await google.updateEvent(owner.refreshToken, link.calendarId, link.eventId, booking);
         }
         continue;
       }
@@ -358,7 +377,8 @@ export function mountOrganizations(
   router.delete("/:slug/google", async (req, res) => {
     const current = await organizations().findBySlug(req.params.slug);
     if (!current) throw httpError(404, "not_found", "Not Found");
-    res.json(present(await organizations().setGoogleConnection(req.params.slug, null)));
+    const accountId = String(req.query.accountId ?? "");
+    res.json(present(await organizations().disconnectGoogleAccount(req.params.slug, accountId || null)));
   });
 
   router.post("/:slug/calendar-connections", async (req, res) => {
@@ -372,45 +392,21 @@ export function mountOrganizations(
     );
   });
 
-  router.post("/:slug/calendar-feed", async (req, res) => {
-    const { url } = parse(calendarFeedSchema, req.body);
-    const current = await organizations().findBySlug(req.params.slug);
-    if (!current) throw httpError(404, "not_found", "Not Found");
-    const normalized = normalizeCalendarUrl(url).href;
-    const feeds = listCalendarFeeds(current);
-    if (feeds.length >= 3 && !feeds.some((feed) => feed.url === normalized)) {
-      throw httpError(422, "too_many_calendars", "This page can hold 3 calendars.");
-    }
-    const feed = await readCalendar(url);
-    const organization = await organizations().addCalendarFeed(req.params.slug, {
-      url: feed.requestedUrl ?? normalized,
-      host: feed.host,
-      name: feed.name || feed.host,
-      account: feed.account || null,
-      checkedAt: feed.checkedAt,
-      events: feed.events,
-    });
-    res.json(present(organization));
-  });
-
-  router.delete("/:slug/calendar-feed/:feedId", async (req, res) => {
-    const organization = await organizations().removeCalendarFeed(
-      req.params.slug,
-      req.params.feedId,
-    );
-    res.json(present(organization));
-  });
-
   router.put("/:slug/clinics", async (req, res) => {
     const { clinics: input } = parse(clinicsSchema, req.body);
     const current = await organizations().findBySlug(req.params.slug);
     if (!current) throw httpError(404, "not_found", "Not Found");
     let owned = null;
     if (input.some((clinic) => clinic.calendarId)) {
-      if (!current.google?.refreshToken || !google?.listCalendars) {
+      const accounts = accountsOf(current);
+      if (accounts.length === 0 || !google?.listCalendars) {
         throw httpError(409, "google_not_connected", "Google Calendar is not connected.");
       }
-      owned = await google.listCalendars(current.google.refreshToken);
+      owned = [];
+      for (const account of accounts) {
+        const listed = await google.listCalendars(account.refreshToken);
+        for (const calendar of listed) owned.push({ ...calendar, googleAccountId: account.id });
+      }
     }
     const usedCalendars = new Set();
     const usedNames = new Set();
@@ -424,8 +420,9 @@ export function mountOrganizations(
         throw httpError(422, "unknown_neighborhood", "Choose a neighborhood for that postal code.");
       }
       const calendarId = clinic.calendarId || null;
+      let calendar = null;
       if (calendarId) {
-        const calendar = owned.find((item) => item.id === calendarId);
+        calendar = owned.find((item) => item.id === calendarId);
         if (!calendar) {
           throw httpError(422, "invalid_calendar", "Choose a calendar from this Google account.");
         }
@@ -437,6 +434,7 @@ export function mountOrganizations(
         }
         usedCalendars.add(calendarId);
       }
+      const googleAccountId = calendarId ? calendar.googleAccountId : null;
       const name = clinic.name || clinic.neighborhood;
       const key = name.toLocaleLowerCase("es-MX");
       if (usedNames.has(key)) {
@@ -459,6 +457,7 @@ export function mountOrganizations(
         neighborhood: clinic.neighborhood,
         place: formatPlace(location),
         calendarId,
+        googleAccountId,
       });
     }
     res.json(present(await organizations().setClinics(req.params.slug, clinics)));
@@ -480,10 +479,14 @@ export function mountOrganizations(
       throw httpError(422, "unknown_clinic", "Choose a clinic.");
     }
     let extraBusy = [];
-    if (clinic?.calendarId && google?.listBusy && organization.google?.refreshToken) {
+    const dayAccount = accountFor(organization, {
+      calendarId: clinic?.calendarId,
+      googleAccountId: clinic?.googleAccountId,
+    });
+    if (clinic?.calendarId && google?.listBusy && dayAccount?.refreshToken) {
       const window = dayWindow(date);
       extraBusy = await google.listBusy(
-        organization.google.refreshToken,
+        dayAccount.refreshToken,
         clinic.calendarId,
         window.start,
         window.end,
@@ -513,9 +516,13 @@ export function mountOrganizations(
       throw httpError(422, "unknown_clinic", "Choose a clinic.");
     }
     let extraBusy = [];
-    if (clinic?.calendarId && google?.listBusy && organization.google?.refreshToken) {
+    const bookAccount = accountFor(organization, {
+      calendarId: clinic?.calendarId,
+      googleAccountId: clinic?.googleAccountId,
+    });
+    if (clinic?.calendarId && google?.listBusy && bookAccount?.refreshToken) {
       extraBusy = await google.listBusy(
-        organization.google.refreshToken,
+        bookAccount.refreshToken,
         clinic.calendarId,
         start.toISOString(),
         new Date(start.getTime() + 60 * 60 * 1000).toISOString(),
@@ -550,9 +557,14 @@ export function mountOrganizations(
     if (!current) throw httpError(404, "not_found", "Not Found");
     const booking = (current.bookings ?? []).find((item) => item.id === req.params.bookingId);
     if (!booking) throw httpError(404, "not_found", "Not Found");
-    if (google?.configured && current.google?.refreshToken) {
+    if (google?.configured) {
       for (const link of booking.googleEvents ?? []) {
-        await google.deleteEvent(current.google.refreshToken, link.calendarId, link.eventId);
+        const owner = accountFor(current, {
+          calendarId: link.calendarId,
+          googleAccountId: link.googleAccountId,
+        });
+        if (!owner?.refreshToken) continue;
+        await google.deleteEvent(owner.refreshToken, link.calendarId, link.eventId);
       }
     }
     const organization = await organizations().removeBooking(req.params.slug, req.params.bookingId);

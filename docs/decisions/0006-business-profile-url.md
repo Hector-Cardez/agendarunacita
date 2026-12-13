@@ -13,7 +13,7 @@ The web addresses are `/{slug}` and `/{slug}/admin`. The slug is the business na
 
 Saved profile fields are name, city, description, accent color, WhatsApp number, images, and mail preferences. Images are re-encoded and location metadata is dropped. WhatsApp becomes a `wa.me` link for a 10-digit Mexican mobile number. It does not send messages.
 
-Signing in to Google or Microsoft still returns `calendar_provider_not_configured`. A business can instead paste an `https` iCal link. The server reads that file once, keeps the secret address out of the browser response, and shows the next times. It does not write events back. Mail preferences can be saved, and the response always says delivery is `not_configured`.
+Each clinic chooses one Google calendar that the business owns. A new visit is written there, and busy hours are read from that calendar. The public page does not receive the calendar. Mail preferences can be saved, and the response always says delivery is `not_configured`.
 
 Until PostgreSQL and accounts exist, these rows are stored in `server/var` on the local machine. That directory is not committed. Anyone who can open this local server can edit a business.
 

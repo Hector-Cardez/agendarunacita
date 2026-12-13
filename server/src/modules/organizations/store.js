@@ -5,26 +5,8 @@ import { slugify } from "@agendarunacita/contracts";
 import { httpError } from "../../http/errors.js";
 import { busyIntervals, overlaps } from "./availability.js";
 
-const RESERVED = new Set(["admin", "api", "assets", "health", "nuevo", "empezar"]);
+const RESERVED = new Set(["admin", "adminsales", "api", "assets", "health", "nuevo", "empezar"]);
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-export function listCalendarFeeds(organization) {
-  if (!organization) return [];
-  if (Array.isArray(organization.calendarFeeds)) return organization.calendarFeeds;
-  const legacy = organization.calendarFeed;
-  if (!legacy?.url) return [];
-  return [
-    {
-      id: legacy.id || "legacy",
-      url: legacy.url,
-      host: legacy.host,
-      name: legacy.name || legacy.host,
-      account: legacy.account || null,
-      checkedAt: legacy.checkedAt,
-      events: legacy.events ?? [],
-    },
-  ];
-}
 
 function blank(slug, name) {
   return {
@@ -40,9 +22,9 @@ function blank(slug, name) {
       emailReminder: false,
       reminderHoursBefore: 24,
     },
-    calendarFeeds: [],
     clinics: [],
-    google: null,
+    googleAccounts: [],
+    maxGoogleAccounts: 1,
     bookings: [],
     updatedAt: new Date().toISOString(),
   };
@@ -103,14 +85,57 @@ export function createOrganizationStore(dataDir, backend) {
     return run;
   }
 
+  function normalizeOrganization(row) {
+    let changed = false;
+    if (!Array.isArray(row.googleAccounts)) {
+      row.googleAccounts = [];
+      changed = true;
+    }
+    if (Object.hasOwn(row, "google")) {
+      const legacy = row.google;
+      if (legacy?.refreshToken) {
+        const email = legacy.account ?? null;
+        const existing = row.googleAccounts.find(
+          (item) => item.refreshToken === legacy.refreshToken || (email && item.account === email),
+        );
+        if (!existing) {
+          const id = legacy.id || randomUUID();
+          row.googleAccounts.push({
+            id,
+            account: email,
+            refreshToken: legacy.refreshToken,
+            calendars: legacy.calendars ?? [],
+          });
+          for (const clinic of row.clinics ?? []) {
+            if (clinic.calendarId && !clinic.googleAccountId) clinic.googleAccountId = id;
+          }
+        }
+      }
+      delete row.google;
+      changed = true;
+    }
+    const max = Number(row.maxGoogleAccounts);
+    const bounded = Number.isInteger(max) && max >= 1 && max <= 4 ? max : 1;
+    if (row.maxGoogleAccounts !== bounded) {
+      row.maxGoogleAccounts = bounded;
+      changed = true;
+    }
+    return changed;
+  }
+
   async function readAll() {
-    return io.readAll();
+    const rows = await io.readAll();
+    if (rows.some((row) => normalizeOrganization(row))) await writeAll(rows);
+    return rows;
   }
 
   async function writeAll(rows) {
     for (const row of rows) {
+      normalizeOrganization(row);
       delete row.city;
       delete row.location;
+      delete row.calendarFeeds;
+      delete row.calendarFeed;
     }
     await io.writeAll(rows);
   }
@@ -177,58 +202,6 @@ export function createOrganizationStore(dataDir, backend) {
         if (changes.reminderHoursBefore !== undefined) {
           organization.automations.reminderHoursBefore = changes.reminderHoursBefore;
         }
-        organization.updatedAt = new Date().toISOString();
-        await writeAll(rows);
-        return organization;
-      });
-    },
-
-    async addCalendarFeed(slug, feed) {
-      return enqueue(async () => {
-        const rows = await readAll();
-        const organization = rows.find((row) => row.slug === slug);
-        if (!organization) throw httpError(404, "not_found", "Not Found");
-        const feeds = listCalendarFeeds(organization).map((item) => ({ ...item }));
-        const index = feeds.findIndex((item) => item.url === feed.url);
-        if (index >= 0) {
-          const id = feeds[index].id && feeds[index].id !== "legacy" ? feeds[index].id : randomUUID();
-          feeds[index] = { ...feeds[index], ...feed, id };
-        } else if (feeds.length >= 3) {
-          throw httpError(422, "too_many_calendars", "This page can hold 3 calendars.");
-        } else {
-          feeds.push({ ...feed, id: randomUUID() });
-        }
-        organization.calendarFeeds = feeds;
-        delete organization.calendarFeed;
-        organization.updatedAt = new Date().toISOString();
-        await writeAll(rows);
-        return organization;
-      });
-    },
-
-    async saveCalendarFeeds(slug, feeds) {
-      return enqueue(async () => {
-        const rows = await readAll();
-        const organization = rows.find((row) => row.slug === slug);
-        if (!organization) throw httpError(404, "not_found", "Not Found");
-        organization.calendarFeeds = feeds;
-        delete organization.calendarFeed;
-        organization.updatedAt = new Date().toISOString();
-        await writeAll(rows);
-        return organization;
-      });
-    },
-
-    async removeCalendarFeed(slug, feedId) {
-      return enqueue(async () => {
-        const rows = await readAll();
-        const organization = rows.find((row) => row.slug === slug);
-        if (!organization) throw httpError(404, "not_found", "Not Found");
-        const current = listCalendarFeeds(organization);
-        const feeds = current.filter((item) => item.id !== feedId);
-        if (feeds.length === current.length) throw httpError(404, "not_found", "Not Found");
-        organization.calendarFeeds = feeds;
-        delete organization.calendarFeed;
         organization.updatedAt = new Date().toISOString();
         await writeAll(rows);
         return organization;
@@ -315,15 +288,119 @@ export function createOrganizationStore(dataDir, backend) {
       });
     },
 
-    async setGoogleConnection(slug, connection) {
+    async connectGoogleAccount(slug, connection) {
       return enqueue(async () => {
         const rows = await readAll();
         const organization = rows.find((row) => row.slug === slug);
         if (!organization) throw httpError(404, "not_found", "Not Found");
-        organization.google = connection;
+        const accounts = organization.googleAccounts ?? [];
+        const max = organization.maxGoogleAccounts ?? 1;
+        const email = connection.account || null;
+        const same = email ? accounts.find((item) => item.account === email) : null;
+        if (same) {
+          same.refreshToken = connection.refreshToken;
+          same.calendars = connection.calendars;
+        } else if (max <= 1) {
+          const id = randomUUID();
+          organization.googleAccounts = [
+            {
+              id,
+              account: email,
+              refreshToken: connection.refreshToken,
+              calendars: connection.calendars,
+            },
+          ];
+          for (const clinic of organization.clinics ?? []) {
+            if (clinic.googleAccountId) clinic.googleAccountId = id;
+          }
+        } else if (accounts.length >= max) {
+          throw httpError(
+            403,
+            "google_account_limit",
+            "This page cannot connect another Google account.",
+          );
+        } else {
+          organization.googleAccounts = [
+            ...accounts,
+            {
+              id: randomUUID(),
+              account: email,
+              refreshToken: connection.refreshToken,
+              calendars: connection.calendars,
+            },
+          ];
+        }
         organization.updatedAt = new Date().toISOString();
         await writeAll(rows);
         return organization;
+      });
+    },
+
+    async disconnectGoogleAccount(slug, accountId) {
+      return enqueue(async () => {
+        const rows = await readAll();
+        const organization = rows.find((row) => row.slug === slug);
+        if (!organization) throw httpError(404, "not_found", "Not Found");
+        const accounts = organization.googleAccounts ?? [];
+        let removed = new Set();
+        if (!accountId) {
+          if (accounts.length > 1) {
+            throw httpError(400, "invalid_body", "Choose which Google account to disconnect.");
+          }
+          removed = new Set(accounts.map((item) => item.id));
+          organization.googleAccounts = [];
+        } else {
+          if (!accounts.some((item) => item.id === accountId)) {
+            throw httpError(404, "not_found", "Not Found");
+          }
+          removed = new Set([accountId]);
+          organization.googleAccounts = accounts.filter((item) => item.id !== accountId);
+        }
+        for (const clinic of organization.clinics ?? []) {
+          if (organization.googleAccounts.length === 0 || removed.has(clinic.googleAccountId)) {
+            clinic.calendarId = null;
+            clinic.googleAccountId = null;
+          }
+        }
+        organization.updatedAt = new Date().toISOString();
+        await writeAll(rows);
+        return organization;
+      });
+    },
+
+    async setMaxGoogleAccounts(slug, maxGoogleAccounts) {
+      return enqueue(async () => {
+        const rows = await readAll();
+        const organization = rows.find((row) => row.slug === slug);
+        if (!organization) throw httpError(404, "not_found", "Not Found");
+        if ((organization.googleAccounts ?? []).length > maxGoogleAccounts) {
+          throw httpError(
+            409,
+            "google_accounts_connected",
+            "Disconnect extra Google accounts before lowering the limit.",
+          );
+        }
+        organization.maxGoogleAccounts = maxGoogleAccounts;
+        organization.updatedAt = new Date().toISOString();
+        await writeAll(rows);
+        return organization;
+      });
+    },
+
+    async listForSales() {
+      return enqueue(async () => {
+        const rows = await readAll();
+        return rows
+          .map((row) => ({
+            slug: row.slug,
+            name: row.name,
+            maxGoogleAccounts: row.maxGoogleAccounts ?? 1,
+            accounts: (row.googleAccounts ?? []).map((item) => ({
+              id: item.id,
+              account: item.account ?? "",
+            })),
+          }))
+          .sort((left, right) => left.name.localeCompare(right.name, "es"));
       });
     },
 

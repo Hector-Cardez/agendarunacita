@@ -41,13 +41,6 @@
   color: var(--muted);
 }
 
-.steps {
-  display: grid;
-  gap: 0.45rem;
-  margin: 0;
-  padding-left: 1.25rem;
-}
-
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -359,6 +352,13 @@
   margin: 0;
   color: var(--accent);
   font-weight: 650;
+}
+
+.salesClient {
+  display: grid;
+  gap: 0.65rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
 }
 
 @keyframes spin {

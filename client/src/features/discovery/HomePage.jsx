@@ -6,7 +6,7 @@ import { SiteHeader } from "../../components/SiteHeader.jsx";
 import { api } from "../../lib/api.js";
 import styles from "../../app/Home.module.css";
 
-const reserved = new Set(["admin", "api", "assets", "health", "nuevo", "empezar"]);
+const reserved = new Set(["admin", "adminsales", "api", "assets", "health", "nuevo", "empezar"]);
 
 function rememberPassword(password) {
   try {

@@ -10,6 +10,7 @@ const config = loadConfig({
   HOST: "0.0.0.0",
   PORT: "3000",
   ADMIN_TOKEN: env.ADMIN_TOKEN ?? "",
+  SALES_TOKEN: env.SALES_TOKEN ?? "",
   REQUIRE_ADMIN: env.REQUIRE_ADMIN ?? "1",
   GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID ?? "",
   GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET ?? "",

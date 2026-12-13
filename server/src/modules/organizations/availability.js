@@ -45,25 +45,12 @@ export function overlaps(start, end, intervals) {
   });
 }
 
-function connectedFeeds(organization) {
-  if (Array.isArray(organization.calendarFeeds)) return organization.calendarFeeds;
-  return organization.calendarFeed?.url ? [organization.calendarFeed] : [];
-}
-
 export function busyIntervals(organization, clinicId = null) {
   const clinics = organization.clinics ?? [];
   const scoped = Boolean(clinicId) && clinics.some((clinic) => clinic.id === clinicId);
-  const google = scoped
-    ? []
-    : connectedFeeds(organization).flatMap((feed) =>
-        (feed.events ?? [])
-          .filter((event) => event.busy !== false)
-          .map((event) => ({ start: event.start, end: event.end })),
-      );
-  const booked = (organization.bookings ?? [])
+  return (organization.bookings ?? [])
     .filter((booking) => !scoped || !booking.clinicId || booking.clinicId === clinicId)
     .map((booking) => ({ start: booking.start, end: booking.end }));
-  return [...google, ...booked];
 }
 
 export function dayWindow(date) {

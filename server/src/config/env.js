@@ -26,6 +26,7 @@ const schema = z.object({
     .default("http://127.0.0.1:5173/api/v1/google/callback"),
   PUBLIC_ORIGIN: z.string().optional().default("http://127.0.0.1:5173"),
   ADMIN_TOKEN: z.string().optional().default(""),
+  SALES_TOKEN: z.string().optional().default(""),
   REQUIRE_ADMIN: z.string().optional().default(""),
 });
 
@@ -41,6 +42,7 @@ export function loadConfig(env = process.env) {
     GOOGLE_REDIRECT_URI: env.GOOGLE_REDIRECT_URI,
     PUBLIC_ORIGIN: env.PUBLIC_ORIGIN,
     ADMIN_TOKEN: env.ADMIN_TOKEN,
+    SALES_TOKEN: env.SALES_TOKEN,
     REQUIRE_ADMIN: env.REQUIRE_ADMIN,
   });
 
@@ -62,6 +64,7 @@ export function loadConfig(env = process.env) {
     googleRedirectUri: parsed.data.GOOGLE_REDIRECT_URI.trim(),
     publicOrigin: parsed.data.PUBLIC_ORIGIN.replace(/\/$/, ""),
     adminToken: parsed.data.ADMIN_TOKEN,
+    salesToken: parsed.data.SALES_TOKEN,
     requireAdmin: parsed.data.REQUIRE_ADMIN === "1" || parsed.data.REQUIRE_ADMIN === "true",
   };
 }

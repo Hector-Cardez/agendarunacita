@@ -8,7 +8,6 @@ import { createApp } from "../src/app.js";
 import { createPostalCatalog } from "../src/modules/postal/catalog.js";
 
 const busyStart = "2026-12-21T21:00:00.000Z";
-const busyEnd = "2026-12-21T22:00:00.000Z";
 const freeStart = "2026-12-21T22:00:00.000Z";
 const sundayStart = "2026-12-20T22:00:00.000Z";
 
@@ -20,25 +19,6 @@ test("hours stay closed until a clinic exists, then a free hour can be booked on
     postalCatalog: createPostalCatalog(null, {
       97000: { s: "Yucatán", m: "Mérida", n: ["Mérida Centro"] },
     }),
-    readCalendar: async (url) => {
-      const second = String(url).includes("second");
-      return {
-        host: "calendar.google.com",
-        requestedUrl: url,
-        checkedAt: "2026-12-05T18:00:00.000Z",
-        name: second ? "Recepción" : "Consultas",
-        account: second ? "recepcion@example.com" : null,
-        events: [
-          {
-            start: second ? "2026-12-21T23:00:00.000Z" : busyStart,
-            end: second ? "2026-12-22T00:00:00.000Z" : busyEnd,
-            summary: second ? "Otra consulta" : "Paciente privado",
-            allDay: false,
-            busy: true,
-          },
-        ],
-      };
-    },
   });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -51,15 +31,6 @@ test("hours stay closed until a clinic exists, then a free hour can be booked on
     });
     const organization = await created.json();
     const slug = organization.slug;
-    const linked = await fetch(`${base}/api/v1/organizations/${slug}/calendar-feed`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        url: "https://calendar.google.com/calendar/ical/x/private-secret/basic.ics",
-      }),
-    });
-    assert.equal(linked.status, 200);
-
     const closed = await fetch(`${base}/api/v1/organizations/${slug}/availability?date=2026-12-21`);
     assert.deepEqual((await closed.json()).slots, []);
     const tooSoon = await fetch(`${base}/api/v1/organizations/${slug}/bookings`, {
@@ -73,8 +44,6 @@ test("hours stay closed until a clinic exists, then a free hour can be booked on
     const day = await fetch(`${base}/api/v1/organizations/${slug}/availability?date=2026-12-21`);
     const availability = await day.json();
     assert.deepEqual(availability.slots, []);
-    assert.equal(JSON.stringify(availability).includes("Paciente privado"), false);
-
     const clinic = await fetch(`${base}/api/v1/organizations/${slug}/clinics`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
@@ -91,7 +60,6 @@ test("hours stay closed until a clinic exists, then a free hour can be booked on
     );
     const hours = await open.json();
     assert.equal(hours.slots.find((slot) => slot.start === busyStart).state, "free");
-    assert.equal(JSON.stringify(hours).includes("Paciente privado"), false);
 
     const booked = await fetch(`${base}/api/v1/organizations/${slug}/bookings`, {
       method: "POST",
@@ -127,27 +95,6 @@ test("hours stay closed until a clinic exists, then a free hour can be booked on
     const list = await fetch(`${base}/api/v1/organizations/${slug}/bookings`);
     const names = (await list.json()).bookings.map((booking) => booking.name);
     assert.deepEqual(names, ["Marta Díaz", "Ana López"]);
-
-    const second = await fetch(`${base}/api/v1/organizations/${slug}/calendar-feed`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        url: "https://calendar.google.com/calendar/ical/recepcion%40example.com/private-second/basic.ics",
-      }),
-    });
-    const feeds = await second.json();
-    assert.equal(second.status, 200);
-    assert.equal(feeds.calendarFeeds.length, 2);
-    assert.equal(feeds.calendarFeeds.some((feed) => feed.name === "Recepción"), true);
-    const both = await fetch(
-      `${base}/api/v1/organizations/${slug}/availability?date=2026-12-21&clinicId=${clinicId}`,
-    );
-    const combined = await both.json();
-    assert.equal(
-      combined.slots.find((slot) => slot.start === "2026-12-21T23:00:00.000Z").state,
-      "free",
-    );
-    assert.equal(JSON.stringify(combined).includes("Otra consulta"), false);
   } finally {
     server.close();
     await once(server, "close");
